@@ -269,6 +269,63 @@ function handleAdminAuthAction_(data) {
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
+  // ============================================================
+  // Ambil status pengerjaan langsung dari Google Sheets (sumber paling andal)
+  // ============================================================
+  if (data.action === "admin_get_submission_status") {
+    if (!validasiAdminAkses_(props, data)) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "unauthorized",
+        message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    try {
+      var ss = SpreadsheetApp.getActiveSpreadsheet();
+      var allSheets = ss.getSheets();
+      var statusFromSheets = {}; // key = sheetName (mapel), value = { submitted: [] }
+
+      for (var s = 0; s < allSheets.length; s++) {
+        var sh = allSheets[s];
+        var shName = sh.getName();
+        // Lewati sheet sistem
+        if (shName === "__CBT_CLOUD_DB__" || shName.indexOf("_") === 0) continue;
+
+        var lastRow = sh.getLastRow();
+        if (lastRow < 2) continue; // hanya header atau kosong
+
+        // Kolom B = No. Peserta (index 2)
+        var pesertaValues = sh.getRange(2, 2, lastRow - 1, 1).getValues();
+        var submittedList = [];
+        for (var r = 0; r < pesertaValues.length; r++) {
+          var no = String(pesertaValues[r][0] || "").replace(/^'/, "").trim();
+          if (no && submittedList.indexOf(no) === -1) {
+            submittedList.push(no);
+          }
+        }
+        if (submittedList.length > 0) {
+          statusFromSheets[shName] = { submitted: submittedList };
+        }
+      }
+
+      // Juga ambil statusSesi dari cloud (untuk diskualifikasi dll)
+      var cloudDb2 = bacaCloudDatabase_(props);
+      var statusSesiCloud = (cloudDb2 && cloudDb2.statusSesi) ? cloudDb2.statusSesi : {};
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        statusFromSheets: statusFromSheets,
+        statusSesi: statusSesiCloud,
+        message: "Status pengerjaan berhasil diambil dari Google Sheets."
+      })).setMimeType(ContentService.MimeType.JSON);
+    } catch (errStatus) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: "Gagal membaca status dari Sheets: " + errStatus.toString()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
+
   return null;
 }
 
@@ -498,7 +555,10 @@ function doGet(e) {
       resetSessionTimestamp: db.resetSessionTimestamp || 0,
       cloudUpdatedAt: db.cloudUpdatedAt || "",
       daftarSiswa: db.daftarSiswa || [],
-      daftarUjian: safeDaftarUjian
+      daftarUjian: safeDaftarUjian,
+      // Sertakan statusSesi agar Alihkan / Reset Admin langsung berlaku di HP murid
+      // setelah mereka menekan "Muat Ulang"
+      statusSesi: db.statusSesi || {}
     };
 
     return ContentService.createTextOutput(JSON.stringify({

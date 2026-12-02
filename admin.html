@@ -321,6 +321,10 @@
               <i class="fa-solid fa-mobile-screen-button text-amber-600"></i>
               <span>Reset Kunci Perangkat HP</span>
             </button>
+            <button onclick="muatStatusPengerjaanDariSheets()" id="btnMuatStatusSheets" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 px-3.5 py-2 rounded-xl font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer" title="Ambil status siapa saja yang sudah mengumpulkan langsung dari Google Sheets">
+              <i class="fa-solid fa-cloud-arrow-down text-indigo-600" id="iconMuatStatusSheets"></i>
+              <span id="teksMuatStatusSheets">Muat Status dari Sheets</span>
+            </button>
             <button onclick="hapusSemuaSiswaFilter()" class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-3 py-2 rounded-xl font-semibold text-xs transition flex items-center gap-1 cursor-pointer">
               <i class="fa-solid fa-trash"></i>
               <span>Hapus Siswa</span>
@@ -1806,6 +1810,8 @@
       if (tab === 'siswa') {
         renderDaftarSiswa();
         populateDropdownKelasSiswa();
+        // Otomatis ambil status terbaru dari Google Sheets agar panel selalu up-to-date
+        muatStatusPengerjaanDariSheets().catch(() => {});
       }
     }
 
@@ -2555,33 +2561,50 @@
       });
     }
 
+    // Cache status yang diambil langsung dari Google Sheets
+    let statusFromSheetsCache = {}; // key = nama sheet (mapel), value = { submitted: [] }
+
     // Helper: Periksa status sesi siswa di setiap mata pelajaran
-    // Prioritas: statusSesi di Cloud DB (lintas perangkat) → fallback localStorage
+    // Prioritas: Google Sheets (paling andal) → statusSesi Cloud → localStorage
     function periksaStatusSiswaDiSemuaUjian(noPeserta) {
       const listUjian = dbSekolah.daftarUjian || [];
       const catatan = [];
       const statusSesiCloud = dbSekolah.statusSesi || {};
+      const noUpper = String(noPeserta).toUpperCase();
 
       listUjian.forEach(u => {
-        // Ambil dari Cloud dulu
-        let submittedList = [];
-        let disqList = [];
+        let isSubmitted = false;
+        let isDisqualified = false;
+
+        // 1. Cek dari Google Sheets (sumber paling andal)
+        // Sheet name di GAS = `${mapel} (${kelas})`
+        const sheetName = `${u.mapel} (${u.kelas})`;
+        const sheetStatus = statusFromSheetsCache[sheetName];
+        if (sheetStatus && Array.isArray(sheetStatus.submitted)) {
+          isSubmitted = sheetStatus.submitted.some(n => String(n).toUpperCase() === noUpper);
+        }
+
+        // 2. Cek dari statusSesi Cloud
         if (statusSesiCloud[u.id]) {
-          submittedList = Array.isArray(statusSesiCloud[u.id].submitted) ? statusSesiCloud[u.id].submitted : [];
-          disqList = Array.isArray(statusSesiCloud[u.id].disqualified) ? statusSesiCloud[u.id].disqualified : [];
+          const submittedList = Array.isArray(statusSesiCloud[u.id].submitted) ? statusSesiCloud[u.id].submitted : [];
+          const disqList = Array.isArray(statusSesiCloud[u.id].disqualified) ? statusSesiCloud[u.id].disqualified : [];
+          if (submittedList.some(n => String(n).toUpperCase() === noUpper)) isSubmitted = true;
+          if (disqList.some(n => String(n).toUpperCase() === noUpper)) isDisqualified = true;
         }
 
-        // Fallback ke localStorage (untuk kompatibilitas sesi lama / offline)
-        if (submittedList.length === 0 && disqList.length === 0) {
+        // 3. Fallback localStorage
+        if (!isSubmitted && !isDisqualified) {
           const keySubmitted = `cbt_submitted_${u.id}`;
-          submittedList = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
+          const submittedList = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
           const keyDisqualified = `cbt_disqualified_${u.id}`;
-          disqList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
+          const disqList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
+          if (submittedList.some(n => String(n).toUpperCase() === noUpper)) isSubmitted = true;
+          if (disqList.some(n => String(n).toUpperCase() === noUpper)) isDisqualified = true;
         }
 
-        if (disqList.includes(noPeserta)) {
+        if (isDisqualified) {
           catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] bg-red-100 text-red-800 font-bold px-1.5 py-0.5 rounded border border-red-300"><i class="fa-solid fa-ban text-[9px]"></i> Diskualifikasi: ${u.mapel}</span>`);
-        } else if (submittedList.includes(noPeserta)) {
+        } else if (isSubmitted) {
           catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded border border-emerald-300"><i class="fa-solid fa-check text-[9px]"></i> Selesai: ${u.mapel}</span>`);
         }
       });
@@ -2590,6 +2613,72 @@
         return `<span class="text-slate-400 italic text-[11px]">Belum ada aktivitas</span>`;
       }
       return `<div class="flex flex-wrap gap-1">${catatan.join('')}</div>`;
+    }
+
+    // Ambil status pengerjaan langsung dari Google Sheets (sumber paling andal)
+    async function muatStatusPengerjaanDariSheets() {
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      if (!gasUrl) {
+        alert("URL Google Apps Script belum diisi!");
+        return;
+      }
+      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+      if (!sessionToken && !adminPassMem) {
+        alert("Silakan kunci & login ulang terlebih dahulu agar sesi Cloud aktif.");
+        return;
+      }
+
+      const btn = document.getElementById("btnMuatStatusSheets");
+      const icon = document.getElementById("iconMuatStatusSheets");
+      const teks = document.getElementById("teksMuatStatusSheets");
+      if (btn) btn.disabled = true;
+      if (icon) icon.className = "fa-solid fa-spinner fa-spin text-indigo-600";
+      if (teks) teks.textContent = "Mengambil...";
+
+      try {
+        const res = await panggilServerAuthGas(gasUrl, {
+          action: "admin_get_submission_status",
+          sessionToken,
+          password: adminPassMem
+        });
+
+        if (res.status === "success") {
+          statusFromSheetsCache = res.statusFromSheets || {};
+
+          // Juga gabungkan statusSesi dari cloud
+          if (res.statusSesi && typeof res.statusSesi === "object") {
+            if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+            Object.keys(res.statusSesi).forEach(uid => {
+              dbSekolah.statusSesi[uid] = res.statusSesi[uid];
+            });
+            simpanDatabaseKeStorage();
+          }
+
+          renderDaftarSiswa();
+
+          const totalSheet = Object.keys(statusFromSheetsCache).length;
+          let totalPeserta = 0;
+          Object.values(statusFromSheetsCache).forEach(s => {
+            totalPeserta += (s.submitted || []).length;
+          });
+
+          if (teks) teks.textContent = `Status dimuat (${totalPeserta} submit)`;
+          setTimeout(() => {
+            if (teks) teks.textContent = "Muat Status dari Sheets";
+          }, 3000);
+        } else if (res.status === "unauthorized") {
+          sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
+          alert(res.message || "Sesi kedaluwarsa. Silakan login ulang.");
+        } else {
+          throw new Error(res.message || "Gagal mengambil status");
+        }
+      } catch (e) {
+        alert("Gagal memuat status dari Sheets: " + e.message);
+        if (teks) teks.textContent = "Muat Status dari Sheets";
+      } finally {
+        if (btn) btn.disabled = false;
+        if (icon) icon.className = "fa-solid fa-cloud-arrow-down text-indigo-600";
+      }
     }
 
     function populateDropdownKelasSiswa() {

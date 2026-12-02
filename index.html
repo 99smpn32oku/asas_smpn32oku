@@ -688,6 +688,28 @@
       return "";
     }
 
+    // Sinkronkan daftar submitted & disqualified lokal agar mengikuti keputusan Admin di Cloud
+    // (penting agar fitur Alihkan / Reset benar-benar membebaskan nomor peserta di HP murid)
+    function sinkronkanStatusSesiLokalDariCloud(db) {
+      try {
+        const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
+        const daftarUjian = (db && db.daftarUjian) ? db.daftarUjian : [];
+
+        daftarUjian.forEach(u => {
+          if (!u || !u.id) return;
+          const sesi = statusSesi[u.id] || { submitted: [], disqualified: [] };
+          const submitted = Array.isArray(sesi.submitted) ? sesi.submitted : [];
+          const disqualified = Array.isArray(sesi.disqualified) ? sesi.disqualified : [];
+
+          // Timpa localStorage agar sesuai dengan Cloud
+          localStorage.setItem(`cbt_submitted_${u.id}`, JSON.stringify(submitted));
+          localStorage.setItem(`cbt_disqualified_${u.id}`, JSON.stringify(disqualified));
+        });
+      } catch (e) {
+        console.warn("Gagal sinkron statusSesi lokal:", e);
+      }
+    }
+
     let sedangTarikCloud = false;
     async function tarikDatabaseDariCloud(tampilkanToast = false) {
       const scriptUrl = ambilUrlServerCloud();
@@ -704,6 +726,10 @@
           localStorage.setItem("cbt_google_script_url", scriptUrl);
           localStorage.setItem("cbt_master_sekolah", JSON.stringify(data.db));
           localStorage.setItem("cbt_jadwal_gambar", data.db.jadwalGambar || "");
+
+          // Terapkan status dari Cloud ke localStorage (agar Alihkan benar-benar membebaskan nomor)
+          sinkronkanStatusSesiLokalDariCloud(data.db);
+
           muatDatabaseSekolah();
           if (tampilkanToast) {
             tampilkanToastNotif("Data ujian terbaru berhasil dimuat dari server!");
@@ -789,6 +815,12 @@
             jumlahPelanggaran = 0;
             localStorage.setItem("cbt_last_reset_ts", String(dbSekolah.resetSessionTimestamp));
           }
+        }
+
+        // Terapkan statusSesi dari Cloud ke localStorage
+        // agar Alihkan / Buka Kunci Admin benar-benar membebaskan nomor di HP murid
+        if (dbSekolah && dbSekolah.statusSesi) {
+          sinkronkanStatusSesiLokalDariCloud(dbSekolah);
         }
       } else {
         // Fallback jika hanya ada paket soal tunggal lama
