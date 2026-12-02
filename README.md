@@ -1,0 +1,1 @@
+# asas_smpn32oku
