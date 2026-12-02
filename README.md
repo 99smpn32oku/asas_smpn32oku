@@ -97,3 +97,18 @@ cbt-smp-pwa/
      - **Buka Kunci Pengawas di HP:** Pengawas ruang dapat membuka kunci perangkat dengan mengklik tombol **"Buka Kunci Pengawas"** dan memasukkan **PIN Rahasia Pengawas** (Default: `32OKU`). *Catatan: Token ujian sengaja tidak dapat digunakan agar murid tidak bisa membuka kunci sendiri.*
      - **Buka Kunci via Admin TU:** Admin TU atau Pengawas Ruang cukup menekan tombol **"Reset Kunci Perangkat HP"** di `admin.html` (tersedia di tab Pengaturan dan tab Data Siswa) untuk membebaskan ikatan seluruh HP tanpa menghapus hasil ujian murid.
      - Jalur keluar sengaja curang diblokir secara otomatis sehingga tidak dapat digunakan untuk menyabotase akun teman.
+
+---
+
+## ☁️ Catatan Mode Cloud (GitHub Pages + Google Apps Script)
+
+Saat dijalankan lokal, Admin dan murid memakai browser yang sama sehingga status pengerjaan otomatis terlihat. Di GitHub Pages, data pengerjaan ada di **HP masing-masing murid**, jadi semua status dicatat lewat server (Google Apps Script):
+
+- **Catatan status pengerjaan (tab Data Peserta):** HP murid melapor ke server saat *mulai mengerjakan*, saat *melanggar* (jumlah pelanggaran), dan saat *mengumpulkan / diskualifikasi*. Status disimpan di sheet tersembunyi `__CBT_STATUS__` dan tampil di komputer Admin (**Mengerjakan / Selesai / Diskualifikasi**), diperbarui otomatis tiap 10 detik.
+- **Buka Kunci (per murid):** baris nilai murid dipindah ke sheet tersembunyi `__CBT_ARSIP__` (tidak hilang), status dibebaskan, dan HP murid membersihkan data lokalnya otomatis (±15 detik).
+- **Alihkan:** baris nilai di Google Sheets benar-benar dipindah ke nomor/nama/kelas target, nomor sumber dibebaskan, dan nomor target tercatat selesai di server (ditolak jika target sudah punya hasil).
+- **Reset Seluruh Sesi:** semua baris nilai di sheet hasil ujian diarsipkan, status dikosongkan, dan perintah reset disebarkan ke semua HP murid. Sheet lain di spreadsheet yang sama tidak disentuh.
+- **Reset Kunci Perangkat HP:** kini ikut disebarkan ke seluruh HP murid lewat Cloud.
+- **Service Worker:** halaman aplikasi memakai *network-first*, jadi pembaruan di GitHub langsung terpakai. Tetap naikkan `CACHE_NAME` di `sw.js` setiap rilis.
+
+> **PENTING saat memperbarui:** `Code.gs` yang baru harus di-*deploy ulang* — Apps Script → **Terapkan → Kelola penerapan → ikon pensil → Versi: Versi baru → Terapkan** (URL tetap sama). Tanpa langkah ini, server masih menjalankan kode lama.
