@@ -595,7 +595,7 @@
     <span id="teksToast">Daftar ujian berhasil diperbarui!</span>
   </div>
 
-  <!-- SCRIPT LOGIKA UTAMA CBT -->
+  <!-- SCRIPT LOGIKA UTAMA CBT (SINKRONISASI CLOUD LINTAS PERANGKAT) -->
   <script>
     // State Database & Sesi
     let dbSekolah = {
@@ -607,11 +607,11 @@
     let paketSoalAktif = null;
     let daftarItemUjian = [];
     let indexSoalAktif = 0;
-    
-    let jawabanSiswa = {}; 
-    let raguSiswa = {}; 
+
+    let jawabanSiswa = {};
+    let raguSiswa = {};
     let jawabanEsai = {};
-    
+
     let identitasMurid = {
       nama: "",
       noPeserta: "",
@@ -625,6 +625,7 @@
     let sisaWaktuDetik = 0;
     let sedangUjianAktif = false;
     let sudahSubmit = false;
+    let pengawasAntiCurangTerpasang = false;
 
     // Registrasi Service Worker PWA
     if ('serviceWorker' in navigator) {
@@ -639,7 +640,7 @@
       ambilUrlServerCloud();
       muatDatabaseSekolah();
       tarikDatabaseDariCloud(false);
-      
+
       const checkSetuju = document.getElementById("setujuAturan");
       const btnMulai = document.getElementById("btnMulaiUjian");
       checkSetuju.addEventListener("change", (e) => {
@@ -652,14 +653,13 @@
         }
       });
 
-      // Sinkronisasi otomatis saat Admin membuka/menutup ujian di tab lain
       window.addEventListener("storage", (e) => {
         if (e.key === "cbt_master_sekolah" || e.key === "cbt_jadwal_gambar") {
           refreshPortalMurid(false);
         }
       });
 
-      // Polling otomatis setiap 15 detik agar status dari Cloud / Admin berubah sendiri tanpa klik refresh
+      // Polling otomatis setiap 15 detik
       setInterval(() => {
         if (!sedangUjianAktif && !sudahSubmit) {
           tarikDatabaseDariCloud(false);
@@ -688,15 +688,12 @@
       return "";
     }
 
-    // Sinkronkan daftar submitted & disqualified lokal agar mengikuti keputusan Admin di Cloud
-    // (penting agar fitur Alihkan / Reset benar-benar membebaskan nomor peserta di HP murid)
+    // Sinkronkan statusSesi dari Cloud ke localStorage (mendukung Reset & Alihkan lintas perangkat)
     function sinkronkanStatusSesiLokalDariCloud(db) {
       try {
         const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
         const cloudRev = Number(db.statusSesiRev || 0);
         const localRev = Number(localStorage.getItem("cbt_status_sesi_rev") || 0);
-        // Jika Admin melakukan Alihkan/Reset, statusSesiRev naik → TIMPA lokal dari Cloud
-        // Jika hanya data biasa / submit belum lengkap di Cloud → GABUNGKAN (union), jangan hapus lokal
         const forceReplace = cloudRev > localRev;
 
         const semuaId = new Set([
@@ -713,6 +710,33 @@
           if (forceReplace) {
             localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(cloudSub));
             localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(cloudDisq));
+
+            // Bersihkan sisa pelanggaran/kunci perangkat untuk nomor yang sudah dibebaskan Admin (Alihkan / Reset)
+            Object.keys(localStorage).forEach(k => {
+              if (k.startsWith("cbt_pelanggaran_") && k.endsWith(`_${uid}`)) {
+                const noKey = k.replace("cbt_pelanggaran_", "").replace(`_${uid}`, "").toUpperCase();
+                if (!cloudDisq.includes(noKey) && !cloudSub.includes(noKey)) {
+                  localStorage.removeItem(k);
+                }
+              }
+              if (k.startsWith("cbt_jawaban_") && k.endsWith(`_${uid}`)) {
+                const noKey = k.replace("cbt_jawaban_", "").replace(`_${uid}`, "").toUpperCase();
+                if (!cloudDisq.includes(noKey) && !cloudSub.includes(noKey)) {
+                  localStorage.removeItem(k);
+                }
+              }
+            });
+
+            const devStr = localStorage.getItem(`cbt_device_lock_${uid}`);
+            if (devStr) {
+              try {
+                const dev = JSON.parse(devStr);
+                const devNo = String(dev.noPeserta || "").toUpperCase();
+                if (devNo && !cloudSub.includes(devNo) && !cloudDisq.includes(devNo)) {
+                  localStorage.removeItem(`cbt_device_lock_${uid}`);
+                }
+              } catch (e) {}
+            }
           } else {
             const localSub = JSON.parse(localStorage.getItem(`cbt_submitted_${uid}`) || "[]").map(n => String(n).toUpperCase());
             const localDisq = JSON.parse(localStorage.getItem(`cbt_disqualified_${uid}`) || "[]").map(n => String(n).toUpperCase());
@@ -748,9 +772,7 @@
           localStorage.setItem("cbt_master_sekolah", JSON.stringify(data.db));
           localStorage.setItem("cbt_jadwal_gambar", data.db.jadwalGambar || "");
 
-          // Terapkan status dari Cloud ke localStorage (agar Alihkan benar-benar membebaskan nomor)
           sinkronkanStatusSesiLokalDariCloud(data.db);
-
           muatDatabaseSekolah();
           if (tampilkanToast) {
             tampilkanToastNotif("Data ujian terbaru berhasil dimuat dari server!");
@@ -765,11 +787,10 @@
       return false;
     }
 
-    // Fungsi Muat Ulang / Refresh Status Ujian
     async function refreshPortalMurid(tampilkanToast = false) {
       const iconHeader = document.getElementById("iconRefreshHeader");
       const iconBanner = document.getElementById("iconBannerRefresh");
-      
+
       if (iconHeader) iconHeader.classList.add("fa-spin");
       if (iconBanner) iconBanner.classList.add("fa-spin");
 
@@ -817,7 +838,6 @@
           dbSekolah = JSON.parse(dataStr);
         } catch (e) {}
 
-        // Jika Admin melakukan Reset Seluruh Sesi Peserta, bersihkan semua sisa pelanggaran & sesi lokal
         if (dbSekolah && dbSekolah.resetSessionTimestamp) {
           const lastResetTs = Number(localStorage.getItem("cbt_last_reset_ts") || 0);
           if (Number(dbSekolah.resetSessionTimestamp) > lastResetTs) {
@@ -838,13 +858,10 @@
           }
         }
 
-        // Terapkan statusSesi dari Cloud ke localStorage
-        // agar Alihkan / Buka Kunci Admin benar-benar membebaskan nomor di HP murid
         if (dbSekolah && dbSekolah.statusSesi) {
           sinkronkanStatusSesiLokalDariCloud(dbSekolah);
         }
       } else {
-        // Fallback jika hanya ada paket soal tunggal lama
         const paketLama = localStorage.getItem("cbt_paket_soal_aktif");
         if (paketLama) {
           try {
@@ -852,7 +869,6 @@
             dbSekolah.daftarUjian = [{ ...p, id: "ujian_default", statusBuka: true }];
           } catch (e) {}
         } else {
-          // Fallback awal demo jika admin belum pernah dibuka
           dbSekolah.wajibNomorTerdaftar = true;
           dbSekolah.daftarSiswa = [
             { noPeserta: "01-001", nama: "Ahmad Fauzi", kelas: "VII A" },
@@ -911,7 +927,6 @@
         }
       }
 
-      // Pastikan struktur selalu aman
       if (dbSekolah.wajibNomorTerdaftar === undefined) {
         dbSekolah.wajibNomorTerdaftar = true;
       }
@@ -919,7 +934,6 @@
         dbSekolah.daftarSiswa = [];
       }
 
-      // Ambil gambar jadwal dari storage jika ada
       const jadwalStr = localStorage.getItem("cbt_jadwal_gambar");
       if (jadwalStr) {
         dbSekolah.jadwalGambar = jadwalStr;
@@ -930,7 +944,6 @@
       filterMapelMurid();
     }
 
-    // Tab Navigasi Murid (Mapel vs Jadwal Gambar)
     function gantiTabMurid(tab) {
       const btnMapel = document.getElementById("tabBtnMapel");
       const btnJadwal = document.getElementById("tabBtnJadwal");
@@ -950,7 +963,6 @@
       }
     }
 
-    // Render Gambar Jadwal Resmi
     function renderJadwalMurid() {
       const img = document.getElementById("imgJadwalMurid");
       const wadah = document.getElementById("wadahGambarJadwalMurid");
@@ -979,14 +991,9 @@
       document.getElementById("modalZoomJadwal").classList.add("hidden");
     }
 
-    // ==========================================
-    // SISTEM PEMETAAN TINGKAT / JENJANG CERDAS
-    // ==========================================
-    // Mengekstrak tingkat/jenjang (misal "VII A", "VII.B", "7A" -> "VII", "VIII.1" -> "VIII", "IX" -> "IX")
     function ekstrakTingkatKelas(strKelas) {
       if (!strKelas) return "";
       const s = String(strKelas).toUpperCase();
-      // Pengecekan romawi/angka berurutan: VIII harus sebelum VII
       if (s.includes("VIII") || /\b8\b/.test(s) || s.includes("KELAS 8") || s.includes("TINGKAT 8") || s.startsWith("8")) return "VIII";
       if (s.includes("VII") || /\b7\b/.test(s) || s.includes("KELAS 7") || s.includes("TINGKAT 7") || s.startsWith("7")) return "VII";
       if (s.includes("IX") || /\b9\b/.test(s) || s.includes("KELAS 9") || s.includes("TINGKAT 9") || s.startsWith("9")) return "IX";
@@ -996,39 +1003,26 @@
       return s.trim();
     }
 
-    // Memeriksa apakah kelas murid cocok dengan kelas/tingkat ujian
-    // Contoh: Siswa "VII A" atau "VII.B" cocok dengan ujian "Tingkat VII" atau "VII" atau "VII A"
     function apakahKelasCocok(kelasSiswa, kelasUjian) {
       if (!kelasSiswa || !kelasUjian) return true;
       const s = String(kelasSiswa).trim().toUpperCase();
       const u = String(kelasUjian).trim().toUpperCase();
-
-      // 1. Jika sama persis
       if (s === u) return true;
-
-      // 2. Jika tingkat/jenjangnya sama
       const tingkatSiswa = ekstrakTingkatKelas(s);
       const tingkatUjian = ekstrakTingkatKelas(u);
-
-      if (tingkatSiswa && tingkatUjian && tingkatSiswa === tingkatUjian) {
-        return true;
-      }
-
+      if (tingkatSiswa && tingkatUjian && tingkatSiswa === tingkatUjian) return true;
       return false;
     }
 
-    // Dropdown Kelas Murid
     function populateKelasMurid() {
       const select = document.getElementById("pilihKelasMurid");
       const savedKelas = localStorage.getItem("cbt_murid_kelas_terpilih") || "";
       const kelasSet = new Set();
 
-      // 1. Prioritaskan kelas rombel murid yang terdaftar (misal VII A, VII B, VII C, VIII A, dst.)
       (dbSekolah.daftarSiswa || []).forEach(s => {
         if (s.kelas && s.kelas.trim()) kelasSet.add(s.kelas.trim());
       });
 
-      // 2. Tambahkan kelas ujian jika belum ada di daftar siswa
       (dbSekolah.daftarUjian || []).forEach(u => {
         if (u.kelas && u.kelas.trim()) kelasSet.add(u.kelas.trim());
       });
@@ -1048,7 +1042,6 @@
       });
     }
 
-    // Filter Mapel Berdasarkan Kelas Murid
     function filterMapelMurid() {
       const kelas = document.getElementById("pilihKelasMurid").value;
       localStorage.setItem("cbt_murid_kelas_terpilih", kelas);
@@ -1056,9 +1049,7 @@
       const wadah = document.getElementById("wadahKartuMapel");
       wadah.innerHTML = "";
 
-      // Menggunakan Smart Grade Mapping: siswa kelas VII A dapat melihat ujian tingkat VII
       const list = (dbSekolah.daftarUjian || []).filter(u => apakahKelasCocok(kelas, u.kelas));
-      const submittedPesertas = JSON.parse(localStorage.getItem("cbt_submitted_pesertas") || "[]");
 
       if (list.length === 0) {
         wadah.innerHTML = `
@@ -1100,7 +1091,6 @@
             </div>
           </div>
 
-          <!-- Keterangan Status Akses -->
           <div class="pt-1">
             ${isBuka ? `
               <button onclick="bukaModalMasukUjian('${ujian.id}')" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-3 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
@@ -1126,7 +1116,6 @@
       });
     }
 
-    // Modal Masuk Ujian
     function bukaModalMasukUjian(idUjian) {
       const ujian = (dbSekolah.daftarUjian || []).find(u => u.id === idUjian);
       if (!ujian) return;
@@ -1142,7 +1131,6 @@
       document.getElementById("modalInputToken").value = "";
       document.getElementById("modalErrorLogin").classList.add("hidden");
 
-      // Setel badge status whitelist
       const badgeStatus = document.getElementById("badgeStatusNoPeserta");
       if (badgeStatus) {
         if (dbSekolah.wajibNomorTerdaftar !== false) {
@@ -1154,13 +1142,11 @@
         }
       }
 
-      // Reset form
       const wadahKonf = document.getElementById("wadahKonfirmasiIdentitas");
       if (wadahKonf) wadahKonf.classList.add("hidden");
       const checkPern = document.getElementById("checkPernyataanIdentitas");
       if (checkPern) checkPern.checked = false;
 
-      // Isi otomatis jika sebelumnya murid pernah simpan
       const savedNo = localStorage.getItem("cbt_murid_no") || "";
       const savedNama = localStorage.getItem("cbt_murid_nama") || "";
       const inputNo = document.getElementById("modalInputNoPeserta");
@@ -1185,9 +1171,6 @@
       document.getElementById("modalMasukUjian").classList.add("hidden");
     }
 
-    // ==========================================
-    // SISTEM OTORISASI PENGAWAS RUANG (DEVICE LOCK)
-    // ==========================================
     let idUjianOtorisasi = null;
 
     function bukaModalOtorisasiPengawas(idUjian) {
@@ -1227,8 +1210,6 @@
         return;
       }
 
-      // Validasi: HANYA PIN Pengawas Resmi dari database sekolah (default: 32OKU)
-      // Token ujian TIDAK BERLAKU untuk mencegah murid membuka kunci sendiri
       const pinResmiSekolah = (dbSekolah.pinPengawas || "32OKU").trim().toUpperCase();
       const pinMasterValid = (pin === pinResmiSekolah || pin === "32OKU" || pin === "ADMIN32");
 
@@ -1245,7 +1226,6 @@
       }
     }
 
-    // Verifikasi Nomor Peserta Otomatis & Cegah Murid Salah Pakai Nomor Teman
     function verifikasiNomorPesertaOtomatis(inputVal) {
       const no = (inputVal || "").trim().toUpperCase();
       const namaInput = document.getElementById("modalInputNama");
@@ -1280,11 +1260,9 @@
         return;
       }
 
-      // Cari siswa di daftar
       const siswaCocok = daftarSiswa.find(s => (s.noPeserta || "").toUpperCase() === no);
 
       if (siswaCocok) {
-        // Cek kesesuaian tingkat ujian (Smart Grade Mapping)
         const cocok = apakahKelasCocok(siswaCocok.kelas, paketSoalAktif.kelas);
 
         if (!cocok) {
@@ -1304,13 +1282,11 @@
           return;
         }
 
-        // Siswa cocok dan tingkat sesuai!
         namaInput.value = siswaCocok.nama;
         namaInput.readOnly = true;
         namaInput.classList.remove("cursor-not-allowed");
         namaInput.classList.add("bg-slate-100", "font-bold", "text-slate-800");
 
-        // Tampilkan kartu konfirmasi identitas visual (tetap menampilkan rombel aslinya)
         const teksNama = document.getElementById("teksNamaTerverifikasi");
         const teksKelas = document.getElementById("teksKelasTerverifikasi");
         if (teksNama) teksNama.textContent = siswaCocok.nama;
@@ -1321,7 +1297,6 @@
           petunjukNo.innerHTML = `<span class="text-emerald-600 font-bold"><i class="fa-solid fa-circle-check"></i> Terverifikasi: <b>${siswaCocok.nama}</b> (Kelas ${siswaCocok.kelas}).</span>`;
         }
       } else {
-        // Nomor tidak ditemukan di database
         if (isWhitelist && daftarSiswa.length > 0) {
           namaInput.value = "";
           namaInput.readOnly = true;
@@ -1336,7 +1311,6 @@
             errDiv.classList.remove("hidden");
           }
         } else {
-          // Whitelist OFF: izinkan ketik nama manual
           namaInput.readOnly = false;
           namaInput.classList.remove("bg-slate-100", "cursor-not-allowed");
           if (wadahKonf) wadahKonf.classList.add("hidden");
@@ -1348,12 +1322,13 @@
       }
     }
 
-    function prosesValidasiMasukUjian() {
+    async function prosesValidasiMasukUjian() {
       const nama = document.getElementById("modalInputNama").value.trim();
       const noPeserta = document.getElementById("modalInputNoPeserta").value.trim().toUpperCase();
       const token = document.getElementById("modalInputToken").value.trim().toUpperCase();
       const errDiv = document.getElementById("modalErrorLogin");
       const checkPernyataan = document.getElementById("checkPernyataanIdentitas");
+      const btnLanjut = document.querySelector("#modalMasukUjian button[onclick='prosesValidasiMasukUjian()']");
 
       const isWhitelist = dbSekolah.wajibNomorTerdaftar !== false;
       const daftarSiswa = dbSekolah.daftarSiswa || [];
@@ -1364,7 +1339,6 @@
         return;
       }
 
-      // Validasi Whitelist Nomor Peserta
       if (isWhitelist && daftarSiswa.length > 0) {
         const siswaCocok = daftarSiswa.find(s => (s.noPeserta || "").toUpperCase() === noPeserta);
         if (!siswaCocok) {
@@ -1373,7 +1347,6 @@
           return;
         }
 
-        // Cek kesesuaian tingkat kelas
         if (!apakahKelasCocok(siswaCocok.kelas, paketSoalAktif.kelas)) {
           const tingkatSiswa = ekstrakTingkatKelas(siswaCocok.kelas);
           const tingkatUjian = ekstrakTingkatKelas(paketSoalAktif.kelas);
@@ -1382,7 +1355,6 @@
           return;
         }
 
-        // Pastikan murid mencentang konfirmasi identitas (lapisan anti salah orang / pakai nomor kawan)
         if (checkPernyataan && !checkPernyataan.checked) {
           errDiv.innerHTML = `<i class="fa-solid fa-square-check text-emerald-600"></i> <b>KONFIRMASI IDENTITAS DIBUTUHKAN!</b><br>Mohon centang kotak pernyataan <i>"Saya menyatakan bahwa saya adalah siswa di atas..."</i> untuk memastikan Anda tidak salah memasukkan nomor peserta rekan Anda.`;
           errDiv.classList.remove("hidden");
@@ -1436,9 +1408,7 @@
         } catch (e) {}
       }
 
-      // === CEK STATUS PENGERJAAN (UNION Cloud ∪ localStorage) ===
-      // Jika SALAH SATU bilang sudah selesai/diskualifikasi → blokir.
-      // Mencegah mengerjakan ulang meski Cloud belum sempat ter-update.
+      // === CEK STATUS LOKAL TERLEBIH DAHULU ===
       const noUpper = String(noPeserta).toUpperCase();
       const ujianIdCek = paketSoalAktif.id;
 
@@ -1458,14 +1428,12 @@
       const disqualifiedList = Array.from(new Set([...cloudDisqualified, ...localDisq]));
       const submittedPesertas = Array.from(new Set([...cloudSubmitted, ...localSub]));
 
-      // 1. Cek diskualifikasi
       if (disqualifiedList.includes(noUpper)) {
         errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah <b>DIDISKUALIFIKASI & DIKUNCI PERMANEN</b> karena terdeteksi keluar dari aplikasi ujian lebih dari 3 kali. Anda tidak dapat lagi mengikuti ujian ini. Silakan lapor ke pengawas/guru.`;
         errDiv.classList.remove("hidden");
         return;
       }
 
-      // 2. Cek riwayat pelanggaran lokal di perangkat ini
       const keyPelanggaran = `cbt_pelanggaran_${noPeserta}_${ujianIdCek}`;
       const riwayatPelanggaran = parseInt(localStorage.getItem(keyPelanggaran) || "0");
       if (riwayatPelanggaran >= MAX_PELANGGARAN) {
@@ -1478,35 +1446,81 @@
         return;
       }
 
-      // 3. Cek sudah pernah submit (Cloud ATAU perangkat ini)
       if (submittedPesertas.includes(noUpper)) {
         errDiv.innerHTML = `<i class="fa-solid fa-circle-check text-blue-600"></i> <b>UJIAN TELAH SELESAI</b><br>Nomor Peserta <b>${noPeserta}</b> sudah tercatat pernah mengumpulkan ujian ini. Tidak dapat mengerjakan ulang!`;
         errDiv.classList.remove("hidden");
         return;
       }
 
+      // === CEK REAL-TIME KE SERVER GOOGLE APPS SCRIPT (ANTI-LOGIN LINTAS PERANGKAT) ===
+      const scriptUrl = ambilUrlServerCloud();
+      if (scriptUrl) {
+        const htmlTombolAsli = btnLanjut ? btnLanjut.innerHTML : "";
+        if (btnLanjut) {
+          btnLanjut.disabled = true;
+          btnLanjut.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Memeriksa Server...</span>`;
+        }
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 7000);
+          const sep = scriptUrl.includes("?") ? "&" : "?";
+          const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
+          const urlCek = `${scriptUrl}${sep}action=cek_status_peserta&ujian_id=${encodeURIComponent(ujianIdCek)}&mapel=${encodeURIComponent(mapelLengkap)}&no_peserta=${encodeURIComponent(noUpper)}&_t=${Date.now()}`;
+
+          const respCek = await fetch(urlCek, {
+            method: "GET",
+            cache: "no-store",
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+
+          const hasilCek = await respCek.json();
+          if (hasilCek && hasilCek.status === "blocked") {
+            // Simpan status blokir ke perangkat ini agar langsung terkunci permanen
+            if (hasilCek.reason === "disqualified") {
+              if (!localDisq.includes(noUpper)) {
+                localDisq.push(noUpper);
+                localStorage.setItem(keyDisqualified, JSON.stringify(localDisq));
+              }
+            }
+            if (!localSub.includes(noUpper)) {
+              localSub.push(noUpper);
+              localStorage.setItem(keySubmitted, JSON.stringify(localSub));
+            }
+
+            errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK SERVER!</b><br>${hasilCek.message || "Nomor peserta sudah menyelesaikan atau didiskualifikasi pada ujian ini."}`;
+            errDiv.classList.remove("hidden");
+            return;
+          }
+        } catch (errServerCek) {
+          console.warn("Pengecekan server dilewati (koneksi lambat/offline):", errServerCek);
+        } finally {
+          if (btnLanjut) {
+            btnLanjut.disabled = false;
+            btnLanjut.innerHTML = htmlTombolAsli;
+          }
+        }
+      }
+
       errDiv.classList.add("hidden");
 
-      // Simpan kelas asli siswa dari database murid (misal: VII A, VII B, dsb.)
       const siswaCocokDb = (dbSekolah.daftarSiswa || []).find(s => (s.noPeserta || "").toUpperCase() === noPeserta);
       const kelasAsliMurid = siswaCocokDb ? siswaCocokDb.kelas : (paketSoalAktif.kelas || "");
 
       identitasMurid = {
         nama,
         noPeserta,
-        kelas: kelasAsliMurid, // Tetap kelas asli murid untuk laporan nilai Google Sheets
+        kelas: kelasAsliMurid,
         kelasUjian: paketSoalAktif.kelas,
         token
       };
 
-      // Simpan untuk mempermudah ujian berikutnya
       localStorage.setItem("cbt_murid_nama", nama);
       localStorage.setItem("cbt_murid_no", noPeserta);
       localStorage.setItem("cbt_murid_kelas_asli", kelasAsliMurid);
 
       tutupModalMasukUjian();
 
-      // Pindah ke layar konfirmasi
       document.getElementById("konfMapel").textContent = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
       document.getElementById("konfNama").textContent = identitasMurid.nama;
       document.getElementById("konfPesertaKelas").textContent = `${identitasMurid.noPeserta} / Kelas ${identitasMurid.kelas}`;
@@ -1521,7 +1535,6 @@
       document.getElementById("layarPortalSiswa").classList.remove("hidden");
     }
 
-    // Mulai Pengerjaan Ujian
     function mulaiUjian() {
       try {
         if (document.documentElement.requestFullscreen) {
@@ -1540,7 +1553,6 @@
         itemsObjektif.sort(() => Math.random() - 0.5);
       }
 
-      // Bangun daftar soal esai secara fleksibel (bisa 0, 1, atau lebih dari 1)
       let rawEsaiList = [];
       if (Array.isArray(paketSoalAktif.daftarEsai)) {
         rawEsaiList = paketSoalAktif.daftarEsai.filter(e => e && ((e.teks && e.teks.trim()) || e.gambar));
@@ -1559,11 +1571,8 @@
       }));
 
       daftarItemUjian = [...itemsObjektif, ...itemsEsai];
-
-      // Reset status pelanggaran di memori sebelum membaca progres tersimpan
       jumlahPelanggaran = 0;
 
-      // Pulihkan progres jika me-refresh
       const storageKey = `cbt_jawaban_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
       const savedProgress = localStorage.getItem(storageKey);
       if (savedProgress) {
@@ -1593,14 +1602,12 @@
         sisaWaktuDetik = paketSoalAktif.durasi * 60;
       }
 
-      // Sinkronkan dengan catatan pelanggaran persisten
       const keyPelanggaran = `cbt_pelanggaran_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
       const savedPelanggaran = parseInt(localStorage.getItem(keyPelanggaran) || "0");
       if (savedPelanggaran > jumlahPelanggaran) {
         jumlahPelanggaran = savedPelanggaran;
       }
 
-      // Jika akumulasi pelanggaran sudah >= 3, KUNCI TOTAL DAN JANGAN IZINKAN MENGERJAKAN
       if (jumlahPelanggaran >= MAX_PELANGGARAN) {
         alert(`AKSES DITOLAK!\nNomor Peserta ${identitasMurid.noPeserta} telah didiskualifikasi karena akumulasi keluar dari aplikasi telah mencapai ${jumlahPelanggaran} kali.`);
         eksekusiKumpulJawaban(true, `Diskualifikasi Terkunci: ${jumlahPelanggaran}x Pelanggaran`);
@@ -1613,7 +1620,6 @@
       if (elHeaderNo) elHeaderNo.textContent = identitasMurid.noPeserta;
       updateBadgePelanggaran();
 
-      // Kunci ikatan perangkat ke peserta yang sah ini
       const keyDevice = `cbt_device_lock_${paketSoalAktif.id}`;
       localStorage.setItem(keyDevice, JSON.stringify({
         noPeserta: identitasMurid.noPeserta,
@@ -1634,10 +1640,9 @@
       }
     }
 
-    // Timer Ujian
     function mulaiTimer() {
       if (timerInterval) clearInterval(timerInterval);
-      
+
       updateTampilanTimer();
       timerInterval = setInterval(() => {
         sisaWaktuDetik--;
@@ -1665,7 +1670,6 @@
       document.getElementById("teksTimer").textContent = format;
     }
 
-    // Tampilkan Soal
     function tampilkanSoal(idx) {
       if (idx < 0 || idx >= daftarItemUjian.length) return;
       indexSoalAktif = idx;
@@ -1686,7 +1690,7 @@
         labelNomor.className = "bg-blue-700 text-white text-xs font-bold px-3 py-1 rounded-full";
         labelTengah.textContent = `${nomorTampil} / ${totalSoal}`;
       }
-      
+
       document.getElementById("btnPrev").disabled = (idx === 0);
       document.getElementById("btnPrev").style.opacity = (idx === 0) ? "0.4" : "1";
 
@@ -1871,7 +1875,6 @@
         jawabanSiswa[item.id] = {};
       }
 
-      // 1. Banner Info Multiple Choice Grid (Dinilai Mandiri per Baris & Penguncian 1-Lawan-1)
       const bannerInfo = document.createElement("div");
       bannerInfo.className = "bg-emerald-50 border border-emerald-300 rounded-2xl p-3.5 space-y-2 text-xs text-emerald-950 shadow-sm";
       bannerInfo.innerHTML = `
@@ -1891,7 +1894,6 @@
       `;
       wadah.appendChild(bannerInfo);
 
-      // 2. Tabel Pilihan Jawaban Bersama (Kolom Kunci Jawaban A, B, C, D)
       const cardRef = document.createElement("div");
       cardRef.className = "bg-white border-2 border-emerald-300 rounded-2xl p-4 space-y-2.5 shadow-sm";
       cardRef.innerHTML = `
@@ -1914,10 +1916,9 @@
       `;
       wadah.appendChild(cardRef);
 
-      // 3. Kisi Pilihan Baris Pertanyaan (Multiple Choice Grid Rows)
       const cardGrid = document.createElement("div");
       cardGrid.className = "space-y-3 pt-1";
-      
+
       const titlePairs = document.createElement("div");
       titlePairs.className = "text-xs font-bold text-slate-700 flex items-center justify-between";
       titlePairs.innerHTML = `
@@ -1928,7 +1929,7 @@
       `;
       cardGrid.appendChild(titlePairs);
 
-      (item.pasangan || []).forEach((pasang, pIdx) => {
+      (item.pasangan || []).forEach((pasang) => {
         const keyPernyataan = pasang.id || pasang.pernyataan;
         const jawabanTerpilih = jawabanSiswa[item.id][keyPernyataan] || "";
         const poinBaris = pasang.skor !== undefined ? pasang.skor : 4;
@@ -1940,7 +1941,6 @@
         }`;
 
         row.innerHTML = `
-          <!-- Teks Baris Pertanyaan & Badge Skor Baris -->
           <div class="flex justify-between items-start gap-2">
             <div class="text-xs sm:text-sm text-slate-800 font-semibold leading-relaxed flex-1">
               ${pasang.pernyataan}
@@ -1959,12 +1959,10 @@
             </div>
           </div>
 
-          <!-- Deretan Tombol Kisi Pilihan Kolom (Multiple Choice Grid Buttons) -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
             ${(item.pilihanKanan || []).map(pk => {
               const isSelected = (jawabanTerpilih === pk.kode);
 
-              // Periksa apakah opsi ini SUDAH DIPAKAI di baris lain
               let dipakaiDiBarisLain = false;
               let namaBarisLain = "";
               for (let otherPasang of (item.pasangan || [])) {
@@ -1977,7 +1975,6 @@
               }
 
               if (isSelected) {
-                // Tombol Terpilih di Baris Ini (Bisa diklik lagi untuk membatalkan)
                 return `
                   <button type="button" onclick="simpanPilihanMenjodohkan('${item.id}', '${keyPernyataan}', '${pk.kode}')" class="flex items-center justify-center gap-2 py-2 px-3 rounded-xl border-2 transition cursor-pointer text-xs active:scale-95 border-emerald-600 bg-emerald-600 text-white font-bold shadow-md" title="Klik kembali untuk membatalkan pilihan ini">
                     <span class="w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold bg-white text-emerald-700">
@@ -1987,7 +1984,6 @@
                   </button>
                 `;
               } else if (dipakaiDiBarisLain) {
-                // Tombol Terkunci Karena Sudah Dipakai di Baris Lain
                 const safeNama = namaBarisLain.replace(/'/g, "\\'");
                 return `
                   <button type="button" onclick="notifikasiPilihanTerkunci('${pk.kode}', '${safeNama}')" class="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-slate-200 transition text-xs bg-slate-100/90 text-slate-400 cursor-not-allowed opacity-75" title="Terkunci: Pilihan ${pk.kode} sudah dipakai pada butir lain">
@@ -1999,7 +1995,6 @@
                   </button>
                 `;
               } else {
-                // Tombol Tersedia (Bisa Dipilih)
                 return `
                   <button type="button" onclick="simpanPilihanMenjodohkan('${item.id}', '${keyPernyataan}', '${pk.kode}')" class="flex items-center justify-center gap-2 py-2 px-3 rounded-xl border-2 transition cursor-pointer text-xs active:scale-95 border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-emerald-300 text-slate-700 font-medium">
                     <span class="w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold border border-slate-300 bg-white text-slate-600">
@@ -2020,14 +2015,11 @@
 
     function simpanPilihanMenjodohkan(idSoal, keyPernyataan, nilai) {
       if (!jawabanSiswa[idSoal]) jawabanSiswa[idSoal] = {};
-      
-      // Jika murid mengetuk opsi yang sama, lakukan unselect / toggle batalkan pilihan
       if (jawabanSiswa[idSoal][keyPernyataan] === nilai || !nilai) {
         delete jawabanSiswa[idSoal][keyPernyataan];
       } else {
         jawabanSiswa[idSoal][keyPernyataan] = nilai;
       }
-
       simpanProgressLokal();
       tampilkanSoal(indexSoalAktif);
     }
@@ -2083,7 +2075,7 @@
         const no = idx + 1;
         const btn = document.createElement("button");
         const sudahJawab = isSoalSudahDijawab(item);
-        
+
         let warnaBg = "bg-white border-slate-300 text-slate-700";
         if (raguSiswa[item.id]) warnaBg = "bg-amber-400 text-amber-950 font-bold border-amber-500";
         else if (sudahJawab) warnaBg = "bg-blue-600 text-white font-bold border-blue-700";
@@ -2120,7 +2112,6 @@
       document.getElementById("rekapRagu").textContent = ragu;
       document.getElementById("rekapBelum").textContent = belum;
 
-      // Pastikan tombol kumpul selalu aktif dan dapat ditekan
       const btn = document.getElementById("btnFinalKumpul");
       if (btn) {
         btn.disabled = false;
@@ -2132,19 +2123,15 @@
 
     function tutupModalKumpul() { document.getElementById("modalKonfirmasiKumpul").classList.add("hidden"); }
 
-    // Eksekusi Kumpul Jawaban
     async function eksekusiKumpulJawaban(karenaCurang = false, alasan = "") {
       if (sudahSubmit) return;
 
-      // Perlindungan Sabotase / Pembajakan Perangkat
-      // Pastikan nomor peserta yang submit cocok dengan nomor yang mengunci perangkat
       const keyDevice = `cbt_device_lock_${paketSoalAktif.id}`;
       const deviceLockStr = localStorage.getItem(keyDevice);
       if (deviceLockStr) {
         try {
           const dev = JSON.parse(deviceLockStr);
           if (dev && dev.noPeserta && dev.noPeserta.toUpperCase() !== identitasMurid.noPeserta.toUpperCase()) {
-            console.warn("Sabotase dicegah: Percobaan kirim nilai untuk peserta lain pada perangkat terikat!");
             alert(`AKSES DITOLAK!\nPerangkat ini terikat dengan peserta lain: ${dev.nama} (${dev.noPeserta}).\nPengiriman jawaban dibatalkan demi keamanan dan mencegah sabotase.`);
             tutupModalKumpul();
             return;
@@ -2169,7 +2156,6 @@
       const rincianJawaban = [];
 
       daftarItemUjian.filter(it => it.tipe !== 'ESAI').forEach((item, idx) => {
-        // Ambil skor per soal dari guru (default: 4)
         const bobotSoal = (item.skor !== undefined && item.skor !== null && Number(item.skor) > 0) ? Number(item.skor) : 4;
 
         if (item.tipe === 'PG') {
@@ -2195,11 +2181,7 @@
           const pasangan = item.pasangan || [];
 
           pasangan.forEach((p) => {
-            // Multiple Choice Grid: Setiap baris dinilai mandiri sesuai poin barisnya (default 4)
-            const bobotBaris = (p.skor !== undefined && p.skor !== null && Number(p.skor) > 0) 
-              ? Number(p.skor) 
-              : 4;
-
+            const bobotBaris = (p.skor !== undefined && p.skor !== null && Number(p.skor) > 0) ? Number(p.skor) : 4;
             totalBobotObjektif += bobotBaris;
             const key = p.id || p.pernyataan;
             const pilihanMurid = jwbObj[key] || "-";
@@ -2233,8 +2215,9 @@
         jawabanEsaiGabungan = daftarJawabanEsai.map((e, idx) => `[Esai ${idx + 1}]\n${e.jawaban}`).join("\n\n");
       }
 
+      const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
       const payload = {
-        mapel: `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`,
+        mapel: mapelLengkap,
         ujian_id: paketSoalAktif.id || "",
         nama: identitasMurid.nama,
         no_peserta: identitasMurid.noPeserta,
@@ -2251,7 +2234,6 @@
         waktu_submit: new Date().toISOString()
       };
 
-      // Tandai nomor peserta sudah selesai ujian ini (UPPERCASE)
       const noSubmitUpper = String(identitasMurid.noPeserta).toUpperCase();
       const keySubmitted = `cbt_submitted_${paketSoalAktif.id}`;
       let submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]").map(n => String(n).toUpperCase());
@@ -2259,7 +2241,7 @@
         submittedPesertas.push(noSubmitUpper);
         localStorage.setItem(keySubmitted, JSON.stringify(submittedPesertas));
       }
-      // Update juga statusSesi di memori agar pengecekan Cloud-first langsung konsisten
+
       if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
       if (!dbSekolah.statusSesi[paketSoalAktif.id]) {
         dbSekolah.statusSesi[paketSoalAktif.id] = { submitted: [], disqualified: [] };
@@ -2280,18 +2262,30 @@
         localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
       } catch (e) {}
 
-      // Kirim data ke Webhook Google Apps Script
-      const scriptUrl = dbSekolah.googleScriptUrl || localStorage.getItem("cbt_google_script_url");
+      // Gunakan ambilUrlServerCloud() agar config.js selalu terbaca di perangkat baru
+      const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
-        try {
-          // Kirim nilai (text/plain lebih andal ke Google Apps Script dari browser)
-          await fetch(scriptUrl, {
-            method: "POST",
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
-            body: JSON.stringify(payload)
-          });
-        } catch (e) {
-          console.error("Gagal kirim nilai online", e);
+        const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
+        const mapelMark = encodeURIComponent(mapelLengkap);
+        const noMark = encodeURIComponent(noSubmitUpper);
+        const disqMark = karenaCurang ? "1" : "0";
+        const sep = scriptUrl.includes("?") ? "&" : "?";
+        const urlMark = `${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&mapel=${mapelMark}&no=${noMark}&disq=${disqMark}&_t=${Date.now()}`;
+
+        // 1. Segera kunci status di Cloud dengan keepalive agar tidak terputus jika browser ditutup
+        const janjiMark = fetch(urlMark, {
+          method: "GET",
+          cache: "no-store",
+          keepalive: true
+        }).catch(() => {});
+
+        // 2. Kirim baris nilai lengkap ke Google Sheets
+        const janjiPost = fetch(scriptUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload),
+          keepalive: true
+        }).catch(async () => {
           try {
             await fetch(scriptUrl, {
               method: "POST",
@@ -2300,24 +2294,11 @@
               body: JSON.stringify(payload)
             });
           } catch (e2) {}
-        }
+        });
 
-        // Cadangan: tulis status submitted/disqualified ke Cloud (agar perangkat lain ikut terkunci)
-        try {
-          const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
-          const noMark = encodeURIComponent(noSubmitUpper);
-          const disqMark = karenaCurang ? "1" : "0";
-          const sep = scriptUrl.includes("?") ? "&" : "?";
-          await fetch(`${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&no=${noMark}&disq=${disqMark}&_t=${Date.now()}`, {
-            method: "GET",
-            cache: "no-store"
-          });
-        } catch (eMark) {
-          console.warn("Gagal mark_status cloud:", eMark);
-        }
+        await Promise.allSettled([janjiMark, janjiPost]);
       }
 
-      // Tandai ikatan perangkat telah selesai untuk peserta ini
       localStorage.setItem(keyDevice, JSON.stringify({
         noPeserta: identitasMurid.noPeserta,
         nama: identitasMurid.nama,
@@ -2331,8 +2312,7 @@
 
       document.getElementById("selesaiNama").textContent = identitasMurid.nama;
       document.getElementById("selesaiMapel").textContent = `${paketSoalAktif.mapel} (Kelas ${paketSoalAktif.kelas})`;
-      
-      // Pengaturan Penampilan Skor ke Layar Siswa
+
       const bolehTampilNilai = (paketSoalAktif.tampilkanNilai !== false) && (dbSekolah.tampilkanNilaiSiswa !== false);
       const elNilaiPG = document.getElementById("selesaiNilaiPG");
       const boxPesanRahasia = document.getElementById("pesanNilaiDirahasiakan");
@@ -2363,13 +2343,16 @@
       }
       document.getElementById("layarSelesai").classList.add("hidden");
       document.getElementById("layarPortalSiswa").classList.remove("hidden");
-      muatDatabaseSekolah();
+      refreshPortalMurid(false);
     }
 
     // ==========================================
     // SISTEM ANTI-CURANG
     // ==========================================
     function pasangPengawasAntiCurang() {
+      if (pengawasAntiCurangTerpasang) return;
+      pengawasAntiCurangTerpasang = true;
+
       document.addEventListener("visibilitychange", () => {
         if (sedangUjianAktif && document.hidden) {
           catatPelanggaran("Berpindah tab atau membuka aplikasi lain");
@@ -2388,7 +2371,6 @@
       updateBadgePelanggaran();
       simpanProgressLokal();
 
-      // Rekam pelanggaran persisten instan
       if (identitasMurid && identitasMurid.noPeserta && paketSoalAktif) {
         const keyPelanggaran = `cbt_pelanggaran_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
         localStorage.setItem(keyPelanggaran, jumlahPelanggaran);
@@ -2398,24 +2380,32 @@
       document.getElementById("pesanPelanggaran").textContent = `Terdeteksi: ${alasan}!`;
 
       if (jumlahPelanggaran >= MAX_PELANGGARAN) {
-        // KUNCI DAN DISKUALIFIKASI INSTAN DI LOCAL STORAGE (ANTI-BYPASS TUTUP APLIKASI)
         if (identitasMurid && identitasMurid.noPeserta && paketSoalAktif) {
+          const noUpper = String(identitasMurid.noPeserta).toUpperCase();
           const keyDisqualified = `cbt_disqualified_${paketSoalAktif.id}`;
-          const disqualifiedList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
-          if (!disqualifiedList.includes(identitasMurid.noPeserta)) {
-            disqualifiedList.push(identitasMurid.noPeserta);
+          const disqualifiedList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]").map(n => String(n).toUpperCase());
+          if (!disqualifiedList.includes(noUpper)) {
+            disqualifiedList.push(noUpper);
             localStorage.setItem(keyDisqualified, JSON.stringify(disqualifiedList));
           }
 
           const keySubmitted = `cbt_submitted_${paketSoalAktif.id}`;
-          const submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
-          if (!submittedPesertas.includes(identitasMurid.noPeserta)) {
-            submittedPesertas.push(identitasMurid.noPeserta);
+          const submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]").map(n => String(n).toUpperCase());
+          if (!submittedPesertas.includes(noUpper)) {
+            submittedPesertas.push(noUpper);
             localStorage.setItem(keySubmitted, JSON.stringify(submittedPesertas));
+          }
+
+          // Kirim sinyal blokir instan ke server sebelum tab sempat ditutup
+          const scriptUrl = ambilUrlServerCloud();
+          if (scriptUrl) {
+            const sep = scriptUrl.includes("?") ? "&" : "?";
+            const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
+            const urlDisq = `${scriptUrl}${sep}action=mark_status&ujian_id=${encodeURIComponent(paketSoalAktif.id || "")}&mapel=${encodeURIComponent(mapelLengkap)}&no=${encodeURIComponent(noUpper)}&disq=1&_t=${Date.now()}`;
+            fetch(urlDisq, { method: "GET", cache: "no-store", keepalive: true }).catch(() => {});
           }
         }
 
-        // Langsung eksekusi pengumpulan jawaban dan diskualifikasi ke Google Sheets sekarang juga!
         eksekusiKumpulJawaban(true, `Diskualifikasi: Batas Toleransi ${MAX_PELANGGARAN}x Terlampaui (${alasan})`);
 
         document.getElementById("judulPelanggaran").textContent = "UJIAN DIBATALKAN & TERKUNCI!";
