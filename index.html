@@ -609,7 +609,7 @@
     
     let jawabanSiswa = {}; 
     let raguSiswa = {}; 
-    let jawabanEsai = "";
+    let jawabanEsai = {};
     
     let identitasMurid = {
       nama: "",
@@ -1393,15 +1393,25 @@
         itemsObjektif.sort(() => Math.random() - 0.5);
       }
 
-      const itemEsai = {
-        id: "esai_final",
-        tipe: 'ESAI',
-        teks: paketSoalAktif.soalEsai ? (paketSoalAktif.soalEsai.teks || "Tuliskan jawaban esai Anda:") : "Tuliskan jawaban esai Anda:",
-        posisiGambar: (paketSoalAktif.soalEsai && paketSoalAktif.soalEsai.posisiGambar) || 'bawah',
-        gambar: paketSoalAktif.soalEsai ? (paketSoalAktif.soalEsai.gambar || "") : ""
-      };
+      // Bangun daftar soal esai secara fleksibel (bisa 0, 1, atau lebih dari 1)
+      let rawEsaiList = [];
+      if (Array.isArray(paketSoalAktif.daftarEsai)) {
+        rawEsaiList = paketSoalAktif.daftarEsai.filter(e => e && ((e.teks && e.teks.trim()) || e.gambar));
+      } else if (paketSoalAktif.soalEsai && ((paketSoalAktif.soalEsai.teks && paketSoalAktif.soalEsai.teks.trim()) || paketSoalAktif.soalEsai.gambar)) {
+        rawEsaiList = [paketSoalAktif.soalEsai];
+      }
 
-      daftarItemUjian = [...itemsObjektif, itemEsai];
+      const itemsEsai = rawEsaiList.map((e, idx) => ({
+        id: e.id || ("esai_" + (idx + 1)),
+        tipe: 'ESAI',
+        esaiIndex: idx + 1,
+        totalEsai: rawEsaiList.length,
+        teks: e.teks || "Tuliskan jawaban esai Anda:",
+        posisiGambar: e.posisiGambar || 'bawah',
+        gambar: e.gambar || ""
+      }));
+
+      daftarItemUjian = [...itemsObjektif, ...itemsEsai];
 
       // Pulihkan progres jika me-refresh
       const storageKey = `cbt_jawaban_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
@@ -1411,13 +1421,23 @@
           const parsed = JSON.parse(savedProgress);
           jawabanSiswa = parsed.jawabanSiswa || {};
           raguSiswa = parsed.raguSiswa || {};
-          jawabanEsai = parsed.jawabanEsai || "";
+          if (parsed.jawabanEsai && typeof parsed.jawabanEsai === "object") {
+            jawabanEsai = parsed.jawabanEsai;
+          } else if (typeof parsed.jawabanEsai === "string" && parsed.jawabanEsai) {
+            const firstEsaiId = itemsEsai[0] ? itemsEsai[0].id : "esai_1";
+            jawabanEsai = { [firstEsaiId]: parsed.jawabanEsai };
+          } else {
+            jawabanEsai = {};
+          }
           sisaWaktuDetik = parsed.sisaWaktuDetik || (paketSoalAktif.durasi * 60);
           jumlahPelanggaran = parsed.jumlahPelanggaran || 0;
         } catch (e) {
           sisaWaktuDetik = paketSoalAktif.durasi * 60;
         }
       } else {
+        jawabanSiswa = {};
+        raguSiswa = {};
+        jawabanEsai = {};
         sisaWaktuDetik = paketSoalAktif.durasi * 60;
       }
 
@@ -1606,12 +1626,14 @@
         wadahMenjodohkan.classList.remove("hidden");
         renderSoalMenjodohkan(item);
       } else if (item.tipe === 'ESAI') {
-        badgeJenis.textContent = "Soal Esai (Wajib Dijawab)";
+        const labelEsai = item.totalEsai > 1 ? `Soal Esai ${item.esaiIndex}/${item.totalEsai}` : "Soal Esai (Wajib Dijawab)";
+        badgeJenis.textContent = labelEsai;
         badgeJenis.className = "text-[11px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded-full";
         wadahEsai.classList.remove("hidden");
         const areaEsai = document.getElementById("inputJawabanEsai");
-        areaEsai.value = jawabanEsai;
-        document.getElementById("counterEsai").textContent = `${jawabanEsai.length} karakter`;
+        const teksJwb = (jawabanEsai && typeof jawabanEsai === 'object') ? (jawabanEsai[item.id] || "") : "";
+        areaEsai.value = teksJwb;
+        document.getElementById("counterEsai").textContent = `${teksJwb.length} karakter`;
       }
     }
 
@@ -1863,7 +1885,10 @@
     }
 
     function simpanJawabanEsaiLocal(val) {
-      jawabanEsai = val;
+      const item = daftarItemUjian[indexSoalAktif];
+      if (!item) return;
+      if (!jawabanEsai || typeof jawabanEsai !== 'object') jawabanEsai = {};
+      jawabanEsai[item.id] = val;
       document.getElementById("counterEsai").textContent = `${val.length} karakter`;
       simpanProgressLokal();
     }
@@ -1894,7 +1919,7 @@
         const total = (item.pasangan || []).length;
         return Object.keys(jwb).length >= total && total > 0;
       }
-      if (item.tipe === 'ESAI') return jawabanEsai.trim().length > 0;
+      if (item.tipe === 'ESAI') return !!(jawabanEsai && typeof jawabanEsai === 'object' && (jawabanEsai[item.id] || "").trim().length > 0);
       return false;
     }
 
@@ -2041,6 +2066,21 @@
       else if (jumlahPelanggaran > 0) statusKecurangan = `Terdeteksi ${jumlahPelanggaran}x Keluar Aplikasi`;
       if (alasan) statusKecurangan += ` [${alasan}]`;
 
+      const daftarJawabanEsai = daftarItemUjian
+        .filter(it => it.tipe === 'ESAI')
+        .map((it, idx) => ({
+          id: it.id,
+          label: `Esai ${idx + 1}`,
+          jawaban: ((jawabanEsai && typeof jawabanEsai === 'object') ? (jawabanEsai[it.id] || "") : "").trim() || "(Tidak dijawab)"
+        }));
+
+      let jawabanEsaiGabungan = "(Tidak ada soal esai)";
+      if (daftarJawabanEsai.length === 1) {
+        jawabanEsaiGabungan = daftarJawabanEsai[0].jawaban;
+      } else if (daftarJawabanEsai.length > 1) {
+        jawabanEsaiGabungan = daftarJawabanEsai.map((e, idx) => `[Esai ${idx + 1}]\n${e.jawaban}`).join("\n\n");
+      }
+
       const payload = {
         mapel: `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`,
         nama: identitasMurid.nama,
@@ -2052,7 +2092,8 @@
         benar_pg: Math.round(totalPoinDiperoleh * 10) / 10,
         total_soal_pg: totalBobotObjektif,
         status_kecurangan: statusKecurangan,
-        jawaban_esai: jawabanEsai.trim() || "(Tidak dijawab)",
+        jawaban_esai: jawabanEsaiGabungan,
+        daftar_jawaban_esai: daftarJawabanEsai,
         rincian_jawaban: rincianJawaban,
         waktu_submit: new Date().toISOString()
       };
