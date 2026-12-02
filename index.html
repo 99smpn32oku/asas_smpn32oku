@@ -40,37 +40,43 @@
   <div id="layarPortalSiswa" class="flex-1 flex flex-col">
     
     <!-- Top Header Portal -->
-    <header class="bg-blue-700 text-white shadow-md sticky top-0 z-30">
-      <div class="max-w-3xl mx-auto px-4 py-3 flex justify-between items-center">
-        <div class="flex items-center space-x-3">
-          <img src="logo.png" alt="Logo SMP Negeri 32 OKU" class="w-11 h-11 object-contain drop-shadow-md rounded-full bg-white/10 p-0.5">
-          <div>
-            <h1 class="font-bold text-sm sm:text-base leading-tight tracking-wide">SMP NEGERI 32 OKU</h1>
-            <p class="text-[11px] text-blue-200">Kecamatan Baturaja Timur • CBT Online</p>
+    <header class="bg-gradient-to-r from-blue-800 to-blue-700 text-white shadow-md sticky top-0 z-30">
+      <div class="max-w-4xl mx-auto px-3 py-2 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3">
+        
+        <!-- Bagian Kiri: Mapel, Nomor Peserta Panjang (032-9-281), & Nama Murid -->
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="flex items-center justify-between sm:justify-start gap-2">
+            <h1 id="headerMapel" class="text-sm sm:text-base font-extrabold tracking-tight truncate">
+              Mata Pelajaran
+            </h1>
+            <span id="headerNoPeserta"
+              class="bg-yellow-300 text-blue-950 font-mono font-extrabold text-[11px] sm:text-xs px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tracking-wide shrink-0">
+              032-9-281
+            </span>
+          </div>
+    
+          <div class="flex items-center gap-1.5 text-[11px] sm:text-xs text-blue-100 min-w-0">
+            <i class="fa-solid fa-user-graduate text-yellow-300/90 text-[10px] shrink-0"></i>
+            <span id="headerNamaMurid" class="truncate font-medium">Nama Siswa • Kelas</span>
           </div>
         </div>
-
-        <div class="flex items-center gap-2">
-          <div class="text-right">
-            <div id="jamDigitalSiswa" class="text-xs font-mono font-bold text-yellow-300">00:00:00</div>
-            <span class="text-[10px] text-blue-200" id="tanggalSiswa">-</span>
+    
+        <!-- Bagian Kanan: Indikator Pelanggaran & Timer -->
+        <div class="flex items-center justify-between sm:justify-end gap-2 pt-1.5 sm:pt-0 border-t border-blue-600/40 sm:border-0 shrink-0">
+          <div id="badgePelanggaran"
+            class="bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap">
+            <i class="fa-solid fa-shield-halved text-[10px]"></i>
+            <span class="sm:hidden">Pelanggaran:</span>
+            <span id="teksPelanggaran" class="font-bold">0/3</span>
           </div>
-          <button onclick="refreshPortalMurid(true)" title="Muat Ulang Halaman" class="bg-blue-800 hover:bg-blue-900 text-white w-9 h-9 rounded-xl transition shadow flex items-center justify-center cursor-pointer active:scale-95 border border-blue-600">
-            <i class="fa-solid fa-arrows-rotate text-sm text-yellow-300" id="iconRefreshHeader"></i>
-          </button>
+    
+          <div id="boxTimer"
+            class="bg-blue-900 text-yellow-300 px-2.5 py-1 rounded-lg font-mono font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shadow-inner border border-blue-600/50 whitespace-nowrap">
+            <i class="fa-regular fa-clock text-[11px]"></i>
+            <span id="teksTimer">00:00</span>
+          </div>
         </div>
-      </div>
-
-      <!-- Tab Navigasi Siswa: Daftar Mapel vs Jadwal Gambar -->
-      <div class="max-w-3xl mx-auto px-4 flex border-t border-blue-600/60 text-xs font-bold">
-        <button onclick="gantiTabMurid('mapel')" id="tabBtnMapel" class="flex-1 py-2.5 text-center border-b-2 border-yellow-300 text-yellow-300 flex items-center justify-center gap-1.5 transition">
-          <i class="fa-solid fa-book-open"></i>
-          <span>Daftar Mata Pelajaran</span>
-        </button>
-        <button onclick="gantiTabMurid('jadwal')" id="tabBtnJadwal" class="flex-1 py-2.5 text-center border-b-2 border-transparent text-blue-200 hover:text-white flex items-center justify-center gap-1.5 transition">
-          <i class="fa-regular fa-calendar-days"></i>
-          <span>Jadwal Ujian Resmi</span>
-        </button>
+    
       </div>
     </header>
 
@@ -172,7 +178,7 @@
             <label class="font-semibold text-slate-700">1. No. Peserta Ujian</label>
             <span id="badgeStatusNoPeserta" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-bold">Wajib Terdaftar</span>
           </div>
-          <input type="text" id="modalInputNoPeserta" oninput="verifikasiNomorPesertaOtomatis(this.value)" placeholder="Ketik No. Peserta (Contoh: 01-001)" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold focus:ring-2 focus:ring-blue-500 outline-none uppercase">
+          <input type="text" id="modalInputNoPeserta" oninput="verifikasiNomorPesertaOtomatis(this.value)" placeholder="Contoh: 032-1-111" autocomplete="off" spellcheck="false" class="w-full px-3.5 py-2.5 rounded-xl border-2 border-slate-200 focus:border-blue-600 focus:outline-none text-sm sm:text-base font-mono font-bold uppercase tracking-wider text-slate-800 placeholder:font-sans placeholder:font-normal placeholder:tracking-normal">
           <p id="petunjukNoPeserta" class="text-[11px] text-slate-500 mt-1">Ketik nomor ujian Anda untuk memverifikasi nama otomatis.</p>
         </div>
 
@@ -291,37 +297,43 @@
   <div id="layarUjian" class="flex-1 flex flex-col hidden">
     
     <!-- Top Bar: Sticky Header -->
-    <header class="bg-blue-800 text-white sticky top-0 z-20 shadow-md">
-      <div class="max-w-2xl mx-auto px-4 py-2 flex justify-between items-center text-xs">
-        <div class="flex items-center gap-2">
-          <img src="logo.png" alt="Logo" class="w-8 h-8 object-contain drop-shadow">
-          <div>
-            <span class="font-bold block truncate max-w-[140px]" id="headerMapel">Ujian</span>
-            <span class="text-[10px] text-yellow-300 font-semibold block truncate max-w-[150px]">
-              <i class="fa-solid fa-user-check text-emerald-400 mr-0.5"></i>
-              <span id="headerNamaMurid">Nama Murid</span> (<span id="headerNoPeserta">01-001</span>)
+    <header class="bg-gradient-to-r from-blue-800 to-blue-700 text-white shadow-md sticky top-0 z-30">
+      <div class="max-w-4xl mx-auto px-3 py-2 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3">
+        
+        <!-- Bagian Kiri: Mapel, Nomor Peserta Panjang (032-9-281), & Nama Murid -->
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="flex items-center justify-between sm:justify-start gap-2">
+            <h1 id="headerMapel" class="text-sm sm:text-base font-extrabold tracking-tight truncate">
+              Mata Pelajaran
+            </h1>
+            <span id="headerNoPeserta"
+              class="bg-yellow-300 text-blue-950 font-mono font-extrabold text-[11px] sm:text-xs px-2 py-0.5 rounded-md shadow-sm whitespace-nowrap tracking-wide shrink-0">
+              032-9-281
             </span>
           </div>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <!-- Indikator Pelanggaran -->
-          <div id="badgePelanggaran" class="bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1">
-            <i class="fa-solid fa-shield-halved"></i>
-            <span id="teksPelanggaran">0/3</span>
+    
+          <div class="flex items-center gap-1.5 text-[11px] sm:text-xs text-blue-100 min-w-0">
+            <i class="fa-solid fa-user-graduate text-yellow-300/90 text-[10px] shrink-0"></i>
+            <span id="headerNamaMurid" class="truncate font-medium">Nama Siswa • Kelas</span>
           </div>
-
-          <!-- Timer Mundur -->
-          <div id="boxTimer" class="bg-blue-900 border border-blue-700 px-3 py-1 rounded-lg font-mono font-bold text-yellow-300 flex items-center gap-1.5 shadow-inner">
-            <i class="fa-regular fa-clock"></i>
+        </div>
+    
+        <!-- Bagian Kanan: Indikator Pelanggaran & Timer -->
+        <div class="flex items-center justify-between sm:justify-end gap-2 pt-1.5 sm:pt-0 border-t border-blue-600/40 sm:border-0 shrink-0">
+          <div id="badgePelanggaran"
+            class="bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap">
+            <i class="fa-solid fa-shield-halved text-[10px]"></i>
+            <span class="sm:hidden">Pelanggaran:</span>
+            <span id="teksPelanggaran" class="font-bold">0/3</span>
+          </div>
+    
+          <div id="boxTimer"
+            class="bg-blue-900 text-yellow-300 px-2.5 py-1 rounded-lg font-mono font-extrabold text-xs sm:text-sm flex items-center gap-1.5 shadow-inner border border-blue-600/50 whitespace-nowrap">
+            <i class="fa-regular fa-clock text-[11px]"></i>
             <span id="teksTimer">00:00</span>
           </div>
-
-          <!-- Tombol Daftar Soal (Grid) -->
-          <button onclick="bukaModalGrid()" class="bg-blue-700 hover:bg-blue-600 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 shadow-sm">
-            <i class="fa-solid fa-table-cells-large"></i>
-          </button>
         </div>
+    
       </div>
     </header>
 
