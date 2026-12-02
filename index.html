@@ -14,6 +14,7 @@
   <link rel="apple-touch-icon" href="logo.png">
 
   <!-- Tailwind CSS & Icons -->
+  <script src="config.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
@@ -635,7 +636,9 @@
     // Inisialisasi awal
     window.addEventListener("DOMContentLoaded", () => {
       mulaiJamDigital();
+      ambilUrlServerCloud();
       muatDatabaseSekolah();
+      tarikDatabaseDariCloud(false);
       
       const checkSetuju = document.getElementById("setujuAturan");
       const btnMulai = document.getElementById("btnMulaiUjian");
@@ -656,22 +659,74 @@
         }
       });
 
-      // Polling otomatis setiap 10 detik agar status berubah sendiri tanpa klik refresh
+      // Polling otomatis setiap 15 detik agar status dari Cloud / Admin berubah sendiri tanpa klik refresh
       setInterval(() => {
         if (!sedangUjianAktif && !sudahSubmit) {
+          tarikDatabaseDariCloud(false);
           muatDatabaseSekolah();
         }
-      }, 10000);
+      }, 15000);
     });
 
+    function ambilUrlServerCloud() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const gasParam = params.get("gas") || params.get("server");
+        if (gasParam && gasParam.startsWith("http")) {
+          localStorage.setItem("cbt_google_script_url", gasParam.trim());
+          window.history.replaceState({}, document.title, window.location.pathname);
+          return gasParam.trim();
+        }
+      } catch (e) {}
+
+      const fromStorage = localStorage.getItem("cbt_google_script_url") || "";
+      if (fromStorage) return fromStorage;
+      if (dbSekolah && dbSekolah.googleScriptUrl) return dbSekolah.googleScriptUrl;
+      if (window.CBT_SCHOOL_CONFIG && window.CBT_SCHOOL_CONFIG.googleScriptUrl) {
+        return window.CBT_SCHOOL_CONFIG.googleScriptUrl.trim();
+      }
+      return "";
+    }
+
+    let sedangTarikCloud = false;
+    async function tarikDatabaseDariCloud(tampilkanToast = false) {
+      const scriptUrl = ambilUrlServerCloud();
+      if (!scriptUrl || sedangTarikCloud) return false;
+      sedangTarikCloud = true;
+      try {
+        const separator = scriptUrl.includes("?") ? "&" : "?";
+        const resp = await fetch(`${scriptUrl}${separator}action=get_public_db&_t=${Date.now()}`, {
+          cache: "no-store"
+        });
+        const data = await resp.json();
+        if (data && data.status === "success" && data.db) {
+          data.db.googleScriptUrl = scriptUrl;
+          localStorage.setItem("cbt_google_script_url", scriptUrl);
+          localStorage.setItem("cbt_master_sekolah", JSON.stringify(data.db));
+          localStorage.setItem("cbt_jadwal_gambar", data.db.jadwalGambar || "");
+          muatDatabaseSekolah();
+          if (tampilkanToast) {
+            tampilkanToastNotif("Data ujian terbaru berhasil dimuat dari server!");
+          }
+          return true;
+        }
+      } catch (e) {
+        console.warn("Gagal sinkron dari Cloud (mode lokal/offline):", e);
+      } finally {
+        sedangTarikCloud = false;
+      }
+      return false;
+    }
+
     // Fungsi Muat Ulang / Refresh Status Ujian
-    function refreshPortalMurid(tampilkanToast = false) {
+    async function refreshPortalMurid(tampilkanToast = false) {
       const iconHeader = document.getElementById("iconRefreshHeader");
       const iconBanner = document.getElementById("iconBannerRefresh");
       
       if (iconHeader) iconHeader.classList.add("fa-spin");
       if (iconBanner) iconBanner.classList.add("fa-spin");
 
+      await tarikDatabaseDariCloud(false);
       muatDatabaseSekolah();
 
       setTimeout(() => {
@@ -714,6 +769,27 @@
         try {
           dbSekolah = JSON.parse(dataStr);
         } catch (e) {}
+
+        // Jika Admin melakukan Reset Seluruh Sesi Peserta, bersihkan semua sisa pelanggaran & sesi lokal
+        if (dbSekolah && dbSekolah.resetSessionTimestamp) {
+          const lastResetTs = Number(localStorage.getItem("cbt_last_reset_ts") || 0);
+          if (Number(dbSekolah.resetSessionTimestamp) > lastResetTs) {
+            Object.keys(localStorage).forEach(key => {
+              if (
+                key.startsWith("cbt_submitted_") ||
+                key.startsWith("cbt_disqualified_") ||
+                key.startsWith("cbt_pelanggaran_") ||
+                key.startsWith("cbt_jawaban_") ||
+                key.startsWith("cbt_device_lock_") ||
+                key === "cbt_submitted_pesertas"
+              ) {
+                localStorage.removeItem(key);
+              }
+            });
+            jumlahPelanggaran = 0;
+            localStorage.setItem("cbt_last_reset_ts", String(dbSekolah.resetSessionTimestamp));
+          }
+        }
       } else {
         // Fallback jika hanya ada paket soal tunggal lama
         const paketLama = localStorage.getItem("cbt_paket_soal_aktif");
@@ -1413,6 +1489,9 @@
 
       daftarItemUjian = [...itemsObjektif, ...itemsEsai];
 
+      // Reset status pelanggaran di memori sebelum membaca progres tersimpan
+      jumlahPelanggaran = 0;
+
       // Pulihkan progres jika me-refresh
       const storageKey = `cbt_jawaban_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
       const savedProgress = localStorage.getItem(storageKey);
@@ -1432,12 +1511,14 @@
           sisaWaktuDetik = parsed.sisaWaktuDetik || (paketSoalAktif.durasi * 60);
           jumlahPelanggaran = parsed.jumlahPelanggaran || 0;
         } catch (e) {
+          jumlahPelanggaran = 0;
           sisaWaktuDetik = paketSoalAktif.durasi * 60;
         }
       } else {
         jawabanSiswa = {};
         raguSiswa = {};
         jawabanEsai = {};
+        jumlahPelanggaran = 0;
         sisaWaktuDetik = paketSoalAktif.durasi * 60;
       }
 
@@ -2155,6 +2236,11 @@
 
     function kembaliKePortalMuridSetelahSelesai() {
       sudahSubmit = false;
+      sedangUjianAktif = false;
+      jumlahPelanggaran = 0;
+      jawabanSiswa = {};
+      raguSiswa = {};
+      jawabanEsai = {};
       const btn = document.getElementById("btnFinalKumpul");
       if (btn) {
         btn.disabled = false;

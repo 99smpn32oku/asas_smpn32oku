@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="noindex, nofollow">
   <title>Portal Admin CBT - Tata Usaha Sekolah</title>
+  <script src="config.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
@@ -127,7 +128,11 @@
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 flex-wrap">
+        <button onclick="sinkronkanKeCloud(false)" id="btnSinkronCloudHeader" title="Kirim perubahan soal & status ujian ke Cloud agar langsung tampil di HP semua murid" class="bg-blue-700 hover:bg-blue-600 text-white text-xs px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 border border-blue-500 shadow cursor-pointer">
+          <i class="fa-solid fa-cloud-arrow-up text-yellow-300"></i>
+          <span id="teksStatusCloudHeader">Sinkron Cloud</span>
+        </button>
         <button onclick="muatDatabaseContoh()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 border border-slate-700">
           <i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i> Muat Data Contoh
         </button>
@@ -441,6 +446,36 @@
             </button>
           </div>
           <div id="statusKoneksiGlobal" class="text-xs hidden"></div>
+
+          <!-- Kontrol Sinkronisasi Cloud GitHub Pages <-> HP Murid -->
+          <div class="pt-3 mt-2 border-t border-blue-200 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span class="text-xs font-bold text-blue-950 block"><i class="fa-solid fa-cloud text-blue-600"></i> Sinkronisasi Cloud (GitHub Pages &harr; HP Murid)</span>
+                <span class="text-[11px] text-blue-800">Kirim paket soal, jadwal, daftar siswa, dan status buka/tutup ke Google Drive agar otomatis tampil di HP seluruh murid.</span>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="sinkronkanKeCloud(false)" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs px-3.5 py-2 rounded-lg font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Kirim ke Cloud Sekarang
+                </button>
+                <button onclick="tarikDatabaseDariCloudAdmin()" class="bg-white hover:bg-blue-100 text-blue-800 border border-blue-300 text-xs px-3.5 py-2 rounded-lg font-bold flex items-center gap-1.5 transition cursor-pointer">
+                  <i class="fa-solid fa-cloud-arrow-down"></i> Tarik Data dari Cloud
+                </button>
+              </div>
+            </div>
+
+            <div class="bg-white border border-blue-200 rounded-lg p-3 space-y-1.5">
+              <label class="text-[11px] font-bold text-slate-700 block">Link Portal Murid (Otomatis Terhubung ke Cloud Sekolah):</label>
+              <div class="flex gap-2">
+                <input type="text" id="inputLinkMuridAutoSync" readonly class="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-700 outline-none" placeholder="Simpan URL Google Apps Script di atas terlebih dahulu...">
+                <button onclick="salinLinkMuridAutoSync()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 shrink-0 cursor-pointer">
+                  <i class="fa-regular fa-copy"></i> Salin Link
+                </button>
+              </div>
+              <p class="text-[10px] text-slate-500">Bagikan link ini ke grup kelas/guru, atau tempelkan URL Apps Script ke berkas <code>config.js</code> di GitHub agar link polos <code>index.html</code> otomatis sinkron.</p>
+            </div>
+            <div id="statusSinkronCloud" class="text-xs hidden"></div>
+          </div>
         </div>
 
         <!-- Pengaturan Tampilkan / Sembunyikan Skor Siswa -->
@@ -989,11 +1024,17 @@
       if (fromStorage) return fromStorage;
       try {
         const master = JSON.parse(localStorage.getItem("cbt_master_sekolah") || "{}");
-        return master.googleScriptUrl || "";
-      } catch (e) {
-        return "";
+        if (master.googleScriptUrl) return master.googleScriptUrl;
+      } catch (e) {}
+      if (window.CBT_SCHOOL_CONFIG && window.CBT_SCHOOL_CONFIG.googleScriptUrl) {
+        return window.CBT_SCHOOL_CONFIG.googleScriptUrl.trim();
       }
+      return "";
     }
+
+    const ADMIN_SERVER_TOKEN_KEY = "cbt_admin_server_token";
+    let adminPassMem = "";
+    let timerAutoSyncCloud = null;
 
     async function panggilServerAuthGas(url, payload) {
       const resp = await fetch(url, {
@@ -1157,11 +1198,15 @@
         if (gasUrl) {
           localStorage.setItem("cbt_google_script_url", gasUrl);
           try {
-            await panggilServerAuthGas(gasUrl, { action: "admin_setup_password", password: p1 });
+            const res = await panggilServerAuthGas(gasUrl, { action: "admin_setup_password", password: p1 });
+            if (res && res.sessionToken) {
+              sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
+            }
           } catch (e) {
             console.warn("Sinkron awal ke Google Apps Script dilewati:", e);
           }
         }
+        adminPassMem = p1;
 
         document.getElementById("setupAdminPass1").value = "";
         document.getElementById("setupAdminPass2").value = "";
@@ -1209,6 +1254,10 @@
             if (res.status === "success") {
               serverVerified = true;
               serverNotConfigured = false;
+              adminPassMem = pass;
+              if (res.sessionToken) {
+                sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
+              }
               if (customGasUrl) localStorage.setItem("cbt_google_script_url", customGasUrl);
             } else if (res.status === "locked") {
               mulaiCountdownLockout(errEl, btn, res.remainingSeconds || 300);
@@ -1391,9 +1440,14 @@
 
       // Sync URL script global
       const urlInput = document.getElementById("googleScriptUrlGlobal");
-      if (urlInput && dbSekolah.googleScriptUrl) {
-        urlInput.value = dbSekolah.googleScriptUrl;
+      const activeGasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      if (activeGasUrl && !dbSekolah.googleScriptUrl) {
+        dbSekolah.googleScriptUrl = activeGasUrl;
       }
+      if (urlInput && activeGasUrl) {
+        urlInput.value = activeGasUrl;
+      }
+      perbaruiLinkMuridAutoSync();
 
       // Sync toggle penampilan nilai global
       if (dbSekolah.tampilkanNilaiSiswa === undefined) {
@@ -1456,6 +1510,145 @@
         localStorage.setItem("cbt_google_script_url", dbSekolah.googleScriptUrl);
       }
       updateStatistik();
+      perbaruiLinkMuridAutoSync();
+
+      // Auto-sync debounced ke Cloud jika URL Google Apps Script sudah terpasang
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      if (gasUrl && (sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || adminPassMem)) {
+        const badgeHeader = document.getElementById("teksStatusCloudHeader");
+        if (badgeHeader) badgeHeader.textContent = "Menyimpan...";
+        clearTimeout(timerAutoSyncCloud);
+        timerAutoSyncCloud = setTimeout(() => {
+          sinkronkanKeCloud(true);
+        }, 900);
+      }
+    }
+
+    function perbaruiLinkMuridAutoSync() {
+      const inp = document.getElementById("inputLinkMuridAutoSync");
+      if (!inp) return;
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      if (!gasUrl) {
+        inp.value = "";
+        return;
+      }
+      const base = window.location.href.substring(0, window.location.href.lastIndexOf("/") + 1) + "index.html";
+      inp.value = `${base}?gas=${encodeURIComponent(gasUrl)}`;
+    }
+
+    function salinLinkMuridAutoSync() {
+      const inp = document.getElementById("inputLinkMuridAutoSync");
+      if (!inp || !inp.value) {
+        alert("Simpan URL Google Apps Script terlebih dahulu agar link otomatis dapat dibuat.");
+        return;
+      }
+      inp.select();
+      navigator.clipboard.writeText(inp.value);
+      alert("Link Portal Murid (Auto-Sync Cloud) berhasil disalin!\n\nBagikan link ini ke grup kelas/guru agar HP murid langsung menerima soal & jadwal terbaru.");
+    }
+
+    async function sinkronkanKeCloud(silent = false) {
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      const statusBox = document.getElementById("statusSinkronCloud");
+      const btnHeader = document.getElementById("btnSinkronCloudHeader");
+      const teksHeader = document.getElementById("teksStatusCloudHeader");
+
+      if (!gasUrl) {
+        if (!silent) {
+          alert("URL Google Apps Script belum diisi! Silakan isi di tab 'Google Sheets & Backup Database' terlebih dahulu.");
+          gantiTabAdmin("pengaturan");
+        }
+        return;
+      }
+
+      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+      if (!sessionToken && !adminPassMem) {
+        if (!silent) {
+          alert("Sesi server belum aktif (mungkin Anda baru saja mengubah URL Apps Script atau membuka sesi offline).\n\nSilakan klik tombol 'Kunci' di kanan atas lalu login ulang sekali agar sesi Cloud aktif.");
+        }
+        return;
+      }
+
+      if (teksHeader) teksHeader.textContent = "Mengirim...";
+      if (btnHeader) btnHeader.disabled = true;
+
+      try {
+        const res = await panggilServerAuthGas(gasUrl, {
+          action: "admin_push_db",
+          sessionToken,
+          password: adminPassMem,
+          db: dbSekolah
+        });
+
+        if (res.status === "success") {
+          if (teksHeader) teksHeader.textContent = "Cloud Tersinkron ✓";
+          if (statusBox && !silent) {
+            statusBox.className = "text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200 block";
+            statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i> <b>Berhasil Disinkronkan ke Cloud!</b> Seluruh soal, jadwal, daftar siswa, dan status buka/tutup ujian kini sudah aktif di HP murid.`;
+          }
+        } else if (res.status === "unauthorized") {
+          sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
+          if (teksHeader) teksHeader.textContent = "Perlu Login Cloud";
+          if (!silent) {
+            alert(res.message || "Sesi server kedaluwarsa. Silakan kunci & login ulang untuk mengirim ke Cloud.");
+          }
+        } else {
+          throw new Error(res.message || "Gagal sinkronisasi");
+        }
+      } catch (e) {
+        if (teksHeader) teksHeader.textContent = "Gagal Sinkron";
+        if (statusBox && !silent) {
+          statusBox.className = "text-xs rounded-lg p-2.5 bg-red-50 text-red-800 border border-red-200 block";
+          statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-red-600"></i> <b>Gagal mengirim ke Cloud:</b> ${e.message}. Pastikan Code.gs sudah di-deploy ulang dengan izin DriveApp.`;
+        }
+      } finally {
+        if (btnHeader) btnHeader.disabled = false;
+      }
+    }
+
+    async function tarikDatabaseDariCloudAdmin() {
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      const statusBox = document.getElementById("statusSinkronCloud");
+      if (!gasUrl) {
+        alert("Masukkan URL Google Apps Script terlebih dahulu!");
+        return;
+      }
+      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+      if (!sessionToken && !adminPassMem) {
+        alert("Silakan kunci & login ulang terlebih dahulu untuk memverifikasi akses tarik data dari Cloud.");
+        return;
+      }
+
+      if (statusBox) {
+        statusBox.className = "text-xs rounded-lg p-2.5 bg-amber-50 text-amber-800 border border-amber-200 block";
+        statusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Mengambil database terbaru dari Google Drive Cloud...`;
+      }
+
+      try {
+        const res = await panggilServerAuthGas(gasUrl, {
+          action: "admin_pull_db",
+          sessionToken,
+          password: adminPassMem
+        });
+        if (res.status === "success" && res.db) {
+          dbSekolah = res.db;
+          if (!dbSekolah.googleScriptUrl) dbSekolah.googleScriptUrl = gasUrl;
+          localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
+          localStorage.setItem("cbt_jadwal_gambar", dbSekolah.jadwalGambar || "");
+          muatDatabaseDariStorage();
+          if (statusBox) {
+            statusBox.className = "text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200 block";
+            statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i> <b>Data berhasil ditarik dari Cloud!</b> (${(dbSekolah.daftarUjian || []).length} mapel, ${(dbSekolah.daftarSiswa || []).length} siswa).`;
+          }
+        } else {
+          throw new Error(res.message || "Belum ada data di Cloud.");
+        }
+      } catch (e) {
+        if (statusBox) {
+          statusBox.className = "text-xs rounded-lg p-2.5 bg-red-50 text-red-800 border border-red-200 block";
+          statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-red-600"></i> ${e.message}`;
+        }
+      }
     }
 
     function inisialisasiDataDefault() {
@@ -2069,13 +2262,29 @@
     }
 
     function resetSemuaSesiPeserta() {
-      if (confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, diskualifikasi pelanggaran, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali di HP mana saja.")) {
+      if (confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, catatan pelanggaran, diskualifikasi, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali dengan status pelanggaran bersih (0/3).")) {
         Object.keys(localStorage).forEach(key => {
-          if (key.startsWith("cbt_submitted_") || key.startsWith("cbt_disqualified_") || key.startsWith("cbt_pelanggaran_") || key.startsWith("cbt_jawaban_") || key.startsWith("cbt_device_lock_") || key === "cbt_submitted_pesertas") {
+          if (
+            key.startsWith("cbt_submitted_") ||
+            key.startsWith("cbt_disqualified_") ||
+            key.startsWith("cbt_pelanggaran_") ||
+            key.startsWith("cbt_jawaban_") ||
+            key.startsWith("cbt_device_lock_") ||
+            key === "cbt_submitted_pesertas"
+          ) {
             localStorage.removeItem(key);
           }
         });
-        alert("Seluruh sesi ujian, status pengerjaan, catatan diskualifikasi, dan kunci ikatan perangkat telah berhasil direset. Seluruh murid kini dapat masuk kembali.");
+
+        // Catat timestamp reset global agar tab/perangkat siswa yang sedang terbuka ikut membersihkan status pelanggaran
+        dbSekolah.resetSessionTimestamp = Date.now();
+        simpanDatabaseKeStorage();
+
+        // Perbarui tampilan tabel status siswa di Admin
+        renderDaftarSiswa();
+        updateStatistik();
+
+        alert("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat telah berhasil direset (0/3 pelanggaran). Seluruh murid kini dapat masuk kembali.");
       }
     }
 

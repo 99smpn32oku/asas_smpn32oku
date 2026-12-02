@@ -1,7 +1,8 @@
-const CACHE_NAME = 'cbt-smp-v2';
+const CACHE_NAME = 'cbt-smp-v3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
+  './config.js',
   './manifest.json',
   'https://cdn.tailwindcss.com',
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
@@ -30,8 +31,9 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Hanya intercept skema http/https
+  // Hanya intercept skema http/https dan lewati request API Google Apps Script
   if (!event.request.url.startsWith('http')) return;
+  if (event.request.url.includes('script.google.com') || event.request.url.includes('script.googleusercontent.com')) return;
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {

@@ -13,6 +13,57 @@ function hashSha256Hex_(text) {
   }).join("");
 }
 
+function buatSessionTokenAdmin_(props) {
+  var token = Utilities.getUuid();
+  var expiresAt = Date.now() + 6 * 60 * 60 * 1000; // Berlaku 6 jam
+  props.setProperty("CBT_ADMIN_SESSION_JSON", JSON.stringify({ token: token, expiresAt: expiresAt }));
+  return token;
+}
+
+function validasiAdminAkses_(props, data) {
+  var sessRaw = props.getProperty("CBT_ADMIN_SESSION_JSON");
+  if (sessRaw && data.sessionToken) {
+    var sess = JSON.parse(sessRaw);
+    if (sess && sess.token && sess.token === String(data.sessionToken) && Date.now() < sess.expiresAt) {
+      return true;
+    }
+  }
+  var authRaw = props.getProperty("CBT_ADMIN_AUTH_JSON");
+  if (authRaw && data.password) {
+    var auth = JSON.parse(authRaw);
+    var attemptHash = hashSha256Hex_(auth.salt + ":" + String(data.password));
+    if (attemptHash === auth.hash) return true;
+  }
+  return false;
+}
+
+function bacaCloudDatabase_(props) {
+  var fileId = props.getProperty("CBT_CLOUD_DB_FILE_ID");
+  if (!fileId) return null;
+  try {
+    var file = DriveApp.getFileById(fileId);
+    var content = file.getBlob().getDataAsString("UTF-8");
+    return JSON.parse(content);
+  } catch (e) {
+    return null;
+  }
+}
+
+function simpanCloudDatabase_(props, dbObj) {
+  var jsonStr = JSON.stringify(dbObj);
+  var fileId = props.getProperty("CBT_CLOUD_DB_FILE_ID");
+  if (fileId) {
+    try {
+      var existing = DriveApp.getFileById(fileId);
+      existing.setContent(jsonStr);
+      return fileId;
+    } catch (e) {}
+  }
+  var newFile = DriveApp.createFile("CBT_CLOUD_DATABASE.json", jsonStr, MimeType.PLAIN_TEXT);
+  props.setProperty("CBT_CLOUD_DB_FILE_ID", newFile.getId());
+  return newFile.getId();
+}
+
 function handleAdminAuthAction_(data) {
   var props = PropertiesService.getScriptProperties();
   var authRaw = props.getProperty("CBT_ADMIN_AUTH_JSON");
@@ -46,8 +97,10 @@ function handleAdminAuthAction_(data) {
     var hash = hashSha256Hex_(salt + ":" + newPass);
     props.setProperty("CBT_ADMIN_AUTH_JSON", JSON.stringify({ salt: salt, hash: hash }));
     props.deleteProperty("CBT_ADMIN_LOCKOUT");
+    var sessTokenSetup = buatSessionTokenAdmin_(props);
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
+      sessionToken: sessTokenSetup,
       message: "Sandi Admin berhasil disimpan aman di server Google Apps Script."
     })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -71,8 +124,10 @@ function handleAdminAuthAction_(data) {
     var attemptHash = hashSha256Hex_(auth.salt + ":" + String(data.password || ""));
     if (attemptHash === auth.hash) {
       props.deleteProperty("CBT_ADMIN_LOCKOUT");
+      var sessToken = buatSessionTokenAdmin_(props);
       return ContentService.createTextOutput(JSON.stringify({
         status: "success",
+        sessionToken: sessToken,
         message: "Verifikasi server berhasil."
       })).setMimeType(ContentService.MimeType.JSON);
     } else {
@@ -109,9 +164,54 @@ function handleAdminAuthAction_(data) {
     var newHash = hashSha256Hex_(newSalt + ":" + updatedPass);
     props.setProperty("CBT_ADMIN_AUTH_JSON", JSON.stringify({ salt: newSalt, hash: newHash }));
     props.deleteProperty("CBT_ADMIN_LOCKOUT");
+    var sessTokenChange = buatSessionTokenAdmin_(props);
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
+      sessionToken: sessTokenChange,
       message: "Sandi Admin di server berhasil diperbarui!"
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  if (data.action === "admin_push_db") {
+    if (!validasiAdminAkses_(props, data)) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "unauthorized",
+        message: "Sesi admin tidak valid atau kedaluwarsa. Silakan kunci & login ulang."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    if (!data.db || typeof data.db !== "object") {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: "Data database tidak valid."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    var dbToSave = data.db;
+    dbToSave.cloudUpdatedAt = new Date().toISOString();
+    simpanCloudDatabase_(props, dbToSave);
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "success",
+      cloudUpdatedAt: dbToSave.cloudUpdatedAt,
+      message: "Database sekolah berhasil disinkronkan ke Cloud!"
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
+  if (data.action === "admin_pull_db") {
+    if (!validasiAdminAkses_(props, data)) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "unauthorized",
+        message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    var cloudDb = bacaCloudDatabase_(props);
+    if (!cloudDb) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "empty",
+        message: "Belum ada database tersimpan di Cloud."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "success",
+      db: cloudDb
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
@@ -156,12 +256,19 @@ function doPost(e) {
         "Jawaban Soal Esai"
       ];
 
-      // Tambahkan kolom untuk masing-masing rincian jawaban soal
+      // Tambahkan kolom untuk masing-masing rincian jawaban soal objektif
       if (data.rincian_jawaban && data.rincian_jawaban.length > 0) {
         for (var i = 0; i < data.rincian_jawaban.length; i++) {
           var itemRincian = data.rincian_jawaban[i];
           var labelHeader = itemRincian.label || ("No." + (i + 1));
           headers.push(labelHeader + " (Kunci: " + (itemRincian.kunci || "-") + ")");
+        }
+      }
+
+      // Tambahkan kolom terpisah per soal esai jika ada lebih dari 1 soal esai
+      if (data.daftar_jawaban_esai && data.daftar_jawaban_esai.length > 1) {
+        for (var eIdx = 0; eIdx < data.daftar_jawaban_esai.length; eIdx++) {
+          headers.push("Jawaban " + (data.daftar_jawaban_esai[eIdx].label || ("Esai " + (eIdx + 1))));
         }
       }
 
@@ -218,6 +325,13 @@ function doPost(e) {
       }
     }
 
+    // Tambahkan rincian jawaban per soal esai jika ada lebih dari 1 esai
+    if (data.daftar_jawaban_esai && data.daftar_jawaban_esai.length > 1) {
+      for (var ej = 0; ej < data.daftar_jawaban_esai.length; ej++) {
+        rowData.push(data.daftar_jawaban_esai[ej].jawaban || "(Tidak dijawab)");
+      }
+    }
+
     // Tulis baris baru ke spreadsheet
     sheet.appendRow(rowData);
 
@@ -246,10 +360,63 @@ function doPost(e) {
   }
 }
 
-// Endpoint GET untuk mengecek apakah Webhook aktif
+// Endpoint GET untuk mengecek apakah Webhook aktif & mengambil database publik murid
 function doGet(e) {
+  var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : "";
+
+  if (action === "get_public_db") {
+    var props = PropertiesService.getScriptProperties();
+    var db = bacaCloudDatabase_(props);
+    if (!db) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "empty",
+        message: "Database Cloud belum diisi oleh Admin TU."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Filter keamanan: Sembunyikan soal, esai, dan token untuk ujian yang masih DITUTUP
+    var safeDaftarUjian = (db.daftarUjian || []).map(function(u) {
+      if (u.statusBuka === true) {
+        return u;
+      }
+      return {
+        id: u.id,
+        mapel: u.mapel,
+        kelas: u.kelas,
+        durasi: u.durasi,
+        token: "",
+        statusBuka: false,
+        acakSoal: u.acakSoal,
+        aktifkanAntiCurang: u.aktifkanAntiCurang,
+        tampilkanNilai: u.tampilkanNilai,
+        tampilkanBobot: u.tampilkanBobot,
+        daftarSoal: [],
+        daftarEsai: [],
+        soalEsai: null
+      };
+    });
+
+    var publicDb = {
+      jadwalGambar: db.jadwalGambar || "",
+      tampilkanNilaiSiswa: db.tampilkanNilaiSiswa !== false,
+      tampilkanBobotSoal: db.tampilkanBobotSoal !== false,
+      wajibNomorTerdaftar: db.wajibNomorTerdaftar !== false,
+      pinPengawas: db.pinPengawas || "32OKU",
+      resetSessionTimestamp: db.resetSessionTimestamp || 0,
+      cloudUpdatedAt: db.cloudUpdatedAt || "",
+      daftarSiswa: db.daftarSiswa || [],
+      daftarUjian: safeDaftarUjian
+    };
+
+    return ContentService.createTextOutput(JSON.stringify({
+      status: "success",
+      db: publicDb
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+
   return ContentService.createTextOutput(JSON.stringify({
     status: "active",
+    cloudSyncReady: true,
     message: "Google Apps Script CBT SMP siap digunakan!",
     timestamp: new Date().toISOString()
   })).setMimeType(ContentService.MimeType.JSON);

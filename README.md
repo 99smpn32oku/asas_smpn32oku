@@ -27,6 +27,10 @@ cbt-smp-pwa/
 - **Keamanan Akses Admin (Zero-Hardcode Password):**
   - Tidak ada sandi bawaan yang di-*hardcode* di HTML. Saat pertama kali dibuka, Admin TU membuat sandi sendiri yang dienkripsi menggunakan **PBKDF2-SHA256** (100.000 iterasi + *salt* acak) dan dapat disinkronkan ke server **Google Apps Script** (`PropertiesService`).
   - Dilengkapi **Anti-Brute-Force** (5x salah kunci otomatis 5 menit), **Auto-Lock 30 menit** jika tidak aktif, tombol **Kunci** manual, `<meta name="robots" content="noindex, nofollow">`, serta cache PWA (`sw.js`) yang tidak menyimpan halaman guru/admin.
+- **Sinkronisasi Cloud (GitHub Pages &harr; HP Murid via Google Apps Script):**
+  - Admin TU dapat menekan **Sinkron Cloud** (otomatis tersinkron saat ada perubahan) untuk menyimpan paket soal, jadwal, daftar siswa, dan status buka/tutup ujian ke Google Drive lewat `Code.gs`.
+  - Murid yang membuka portal lewat GitHub Pages otomatis menerima pembaruan setiap 15 detik / saat klik **Muat Ulang** (dengan soal & token ujian yang masih **DITUTUP** disembunyikan oleh server).
+  - Tersedia berkas `config.js` (atau generator link `?gas=...`) agar seluruh HP murid otomatis terhubung ke URL Google Apps Script sekolah.
 - **Kelola Seluruh Mata Pelajaran & Kelas:** Mengelola mata pelajaran untuk Kelas VII, VIII, IX dalam satu dasbor terpusat.
 - **Data Peserta Ujian & Whitelist Nomor Peserta (Baru):**
   - Mengelola data seluruh siswa peserta ujian (Nomor Peserta, Nama Siswa, dan Kelas).
