@@ -79,175 +79,6 @@ function simpanCloudDatabase_(props, dbObj) {
   return CLOUD_DB_SHEET_NAME_;
 }
 
-
-// =========================================================================
-// STATUS PENGERJAAN PESERTA (sheet tersembunyi __CBT_STATUS__)
-// -------------------------------------------------------------------------
-// Satu baris per (ujian, peserta). Status: mengerjakan | selesai |
-// diskualifikasi | direset. Disimpan terpisah dari database soal agar:
-//  - tidak ada tabrakan tulis dengan sinkronisasi Admin,
-//  - cepat (tabel kecil, bukan menulis ulang seluruh database soal),
-//  - bisa diubah per peserta (Buka Kunci / Alihkan).
-// =========================================================================
-var STATUS_SHEET_NAME_ = "__CBT_STATUS__";
-var ARSIP_SHEET_NAME_ = "__CBT_ARSIP__";
-var STATUS_HEADERS_ = ["Kunci", "ID Ujian", "No. Peserta", "Nama", "Kelas", "Mapel", "Status", "Pelanggaran", "Diperbarui (ms)", "Diperbarui"];
-var STATUS_RANK_ = { direset: 0, mengerjakan: 1, selesai: 2, diskualifikasi: 3 };
-
-function normNo_(v) {
-  return String(v === null || v === undefined ? "" : v).replace(/^'/, "").trim().toUpperCase();
-}
-
-function ambilSheetTersembunyi_(nama, headers) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = ss.getSheetByName(nama);
-  if (!sh) {
-    sh = ss.insertSheet(nama);
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
-    sh.setFrozenRows(1);
-  }
-  if (!sh.isSheetHidden()) sh.hideSheet();
-  return sh;
-}
-
-function bacaStatusRows_() {
-  var sh = ambilSheetTersembunyi_(STATUS_SHEET_NAME_, STATUS_HEADERS_);
-  var last = sh.getLastRow();
-  var rows = [];
-  if (last >= 2) {
-    var vals = sh.getRange(2, 1, last - 1, STATUS_HEADERS_.length).getValues();
-    for (var i = 0; i < vals.length; i++) {
-      var v = vals[i];
-      if (!v[1] && !v[2]) continue;
-      rows.push({
-        row: i + 2,
-        ujianId: String(v[1]),
-        no: normNo_(v[2]),
-        nama: String(v[3] || ""),
-        kelas: String(v[4] || ""),
-        mapel: String(v[5] || ""),
-        status: String(v[6] || ""),
-        pelanggaran: Number(v[7]) || 0,
-        ts: Number(v[8]) || 0
-      });
-    }
-  }
-  return { sheet: sh, rows: rows };
-}
-
-function cariStatusRow_(rows, ujianId, no) {
-  for (var i = 0; i < rows.length; i++) {
-    if (rows[i].ujianId === String(ujianId) && rows[i].no === no) return rows[i];
-  }
-  return null;
-}
-
-// Tulis / perbarui satu baris status. opts.noDowngrade = jangan menurunkan
-// status yang lebih "final" (mis. laporan 'mengerjakan' tidak boleh menimpa 'selesai').
-function upsertStatus_(ujianId, noRaw, f, opts) {
-  var no = normNo_(noRaw);
-  if (!ujianId || !no) return null;
-  var ctx = bacaStatusRows_();
-  var ada = cariStatusRow_(ctx.rows, ujianId, no);
-
-  if (ada && opts && opts.noDowngrade) {
-    var rn = STATUS_RANK_[f.status], re = STATUS_RANK_[ada.status];
-    if (re !== undefined && rn !== undefined && ada.status !== "direset" && rn < re) return ada;
-  }
-
-  var now = Date.now();
-  var rowVals = [
-    ujianId + "|" + no,
-    String(ujianId),
-    no,
-    f.nama !== undefined ? f.nama : (ada ? ada.nama : ""),
-    f.kelas !== undefined ? f.kelas : (ada ? ada.kelas : ""),
-    f.mapel !== undefined ? f.mapel : (ada ? ada.mapel : ""),
-    f.status,
-    f.pelanggaran !== undefined ? Number(f.pelanggaran) || 0 : (ada ? ada.pelanggaran : 0),
-    now,
-    new Date(now).toLocaleString("id-ID", { timeZone: "Asia/Jakarta" })
-  ];
-  var targetRow = ada ? ada.row : (ctx.sheet.getLastRow() + 1);
-  var rng = ctx.sheet.getRange(targetRow, 1, 1, rowVals.length);
-  rng.setNumberFormat("@");      // paksa teks agar nomor peserta tidak berubah jadi angka
-  rng.setValues([rowVals.map(function(x) { return String(x); })]);
-  return { row: targetRow, status: f.status, ts: now };
-}
-
-// Sheet hasil ujian = sheet yang header-nya dibuat oleh script ini.
-// Sheet lain milik sekolah di spreadsheet yang sama TIDAK disentuh.
-function apakahSheetHasil_(sh) {
-  var n = sh.getName();
-  if (n.indexOf("__") === 0) return false;
-  if (sh.getLastColumn() < 2) return false;
-  var h = sh.getRange(1, 1, 1, 2).getValues()[0];
-  return String(h[0]).trim() === "Waktu Kumpul" && String(h[1]).trim() === "No. Peserta";
-}
-
-function cariBarisPeserta_(sh, noRaw) {
-  var no = normNo_(noRaw);
-  var last = sh.getLastRow();
-  if (last < 2 || !no) return 0;
-  var vals = sh.getRange(2, 2, last - 1, 1).getValues();
-  for (var i = 0; i < vals.length; i++) {
-    if (normNo_(vals[i][0]) === no) return i + 2;
-  }
-  return 0;
-}
-
-// Pindahkan baris ke sheet arsip (tidak menghapus permanen data nilai).
-function arsipkanBaris_(sh, rowIdx, alasan) {
-  var arsip = ambilSheetTersembunyi_(ARSIP_SHEET_NAME_, ["Waktu Arsip", "Sheet Asal", "Alasan", "Data Baris →"]);
-  var vals = sh.getRange(rowIdx, 1, 1, sh.getLastColumn()).getValues()[0];
-  var out = [new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }), sh.getName(), alasan].concat(vals.map(function(x) { return String(x); }));
-  arsip.appendRow(out);
-}
-
-function bangunStatusPublik_() {
-  var rows = bacaStatusRows_().rows;
-  var statusSesi = {};
-  var resetPeserta = {};
-  var working = {};
-  rows.forEach(function(r) {
-    if (r.status === "direset") {
-      resetPeserta[r.ujianId + "|" + r.no] = r.ts;
-      return;
-    }
-    if (!statusSesi[r.ujianId]) statusSesi[r.ujianId] = { submitted: [], disqualified: [] };
-    var s = statusSesi[r.ujianId];
-    if (r.status === "selesai" || r.status === "diskualifikasi") {
-      if (s.submitted.indexOf(r.no) === -1) s.submitted.push(r.no);
-    }
-    if (r.status === "diskualifikasi" && s.disqualified.indexOf(r.no) === -1) s.disqualified.push(r.no);
-    if (r.status === "mengerjakan") {
-      if (!working[r.ujianId]) working[r.ujianId] = {};
-      working[r.ujianId][r.no] = { pelanggaran: r.pelanggaran, ts: r.ts, nama: r.nama };
-    }
-  });
-  return { statusSesi: statusSesi, resetPeserta: resetPeserta, working: working };
-}
-
-function jsonOut_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}
-
-// Laporan status dari HP murid (tanpa login): hanya boleh 'mengerjakan'.
-function handleReportStatus_(data) {
-  var ujianId = String(data.ujian_id || "").trim();
-  var no = normNo_(data.no_peserta);
-  if (!ujianId || !no) return jsonOut_({ status: "error", message: "ujian_id / no_peserta kosong" });
-  var pel = Math.max(0, Math.min(99, parseInt(data.pelanggaran, 10) || 0));
-  upsertStatus_(ujianId, no, {
-    status: "mengerjakan",
-    nama: String(data.nama || "").substring(0, 120),
-    kelas: String(data.kelas || "").substring(0, 40),
-    mapel: String(data.mapel || "").substring(0, 120),
-    pelanggaran: pel
-  }, { noDowngrade: true });
-  return jsonOut_({ status: "success" });
-}
-
 function handleAdminAuthAction_(data) {
   var props = PropertiesService.getScriptProperties();
   var authRaw = props.getProperty("CBT_ADMIN_AUTH_JSON");
@@ -371,9 +202,43 @@ function handleAdminAuthAction_(data) {
     }
     var dbToSave = data.db;
 
-    // Status pengerjaan kini disimpan di sheet __CBT_STATUS__ (bukan di database ini),
-    // jadi sinkronisasi Admin tidak pernah menimpa status murid.
-    delete dbToSave.statusSesi;
+    // Merge statusSesi agar submit murid yang baru masuk tidak tertimpa
+    // oleh push Admin yang masih membawa statusSesi lama/kosong.
+    // Jika Admin mengirim forceStatusSesi=true (saat Reset), maka ganti total.
+    try {
+      var forceReplaceStatus = (data.forceStatusSesi === true);
+      var existingDb = bacaCloudDatabase_(props);
+
+      if (!forceReplaceStatus && existingDb && existingDb.statusSesi && typeof existingDb.statusSesi === "object") {
+        if (!dbToSave.statusSesi) dbToSave.statusSesi = {};
+        var existingSesi = existingDb.statusSesi;
+        var incomingSesi = dbToSave.statusSesi;
+        Object.keys(existingSesi).forEach(function(ujianId) {
+          if (!incomingSesi[ujianId]) {
+            incomingSesi[ujianId] = existingSesi[ujianId];
+          } else {
+            // Gabungkan submitted & disqualified (union)
+            var exSub = Array.isArray(existingSesi[ujianId].submitted) ? existingSesi[ujianId].submitted : [];
+            var inSub = Array.isArray(incomingSesi[ujianId].submitted) ? incomingSesi[ujianId].submitted : [];
+            var mergedSub = inSub.slice();
+            exSub.forEach(function(n) {
+              if (mergedSub.indexOf(n) === -1) mergedSub.push(n);
+            });
+            var exDisq = Array.isArray(existingSesi[ujianId].disqualified) ? existingSesi[ujianId].disqualified : [];
+            var inDisq = Array.isArray(incomingSesi[ujianId].disqualified) ? incomingSesi[ujianId].disqualified : [];
+            var mergedDisq = inDisq.slice();
+            exDisq.forEach(function(n) {
+              if (mergedDisq.indexOf(n) === -1) mergedDisq.push(n);
+            });
+            incomingSesi[ujianId].submitted = mergedSub;
+            incomingSesi[ujianId].disqualified = mergedDisq;
+          }
+        });
+      }
+      // Jika forceReplaceStatus = true, biarkan statusSesi dari Admin apa adanya (bisa kosong setelah reset)
+    } catch (mergeErr) {
+      // Lanjutkan tanpa merge jika gagal
+    }
 
     dbToSave.cloudUpdatedAt = new Date().toISOString();
     simpanCloudDatabase_(props, dbToSave);
@@ -404,173 +269,6 @@ function handleAdminAuthAction_(data) {
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
-  // ============================================================
-  // Ambil status pengerjaan (status sheet + rekap baris nilai di Sheets)
-  // ============================================================
-  if (data.action === "admin_get_submission_status") {
-    if (!validasiAdminAkses_(props, data)) {
-      return jsonOut_({ status: "unauthorized", message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang." });
-    }
-    try {
-      var ss = SpreadsheetApp.getActiveSpreadsheet();
-      var allSheets = ss.getSheets();
-      var statusFromSheets = {}; // key = nama sheet (mapel), value = { submitted: [] }
-      for (var s = 0; s < allSheets.length; s++) {
-        var sh = allSheets[s];
-        if (!apakahSheetHasil_(sh)) continue;
-        var lastRow = sh.getLastRow();
-        if (lastRow < 2) continue;
-        var pesertaValues = sh.getRange(2, 2, lastRow - 1, 1).getValues();
-        var submittedList = [];
-        for (var r = 0; r < pesertaValues.length; r++) {
-          var no = normNo_(pesertaValues[r][0]);
-          if (no && submittedList.indexOf(no) === -1) submittedList.push(no);
-        }
-        if (submittedList.length > 0) statusFromSheets[sh.getName()] = { submitted: submittedList };
-      }
-      var pub = bangunStatusPublik_();
-      return jsonOut_({
-        status: "success",
-        statusFromSheets: statusFromSheets,
-        statusSesi: pub.statusSesi,
-        working: pub.working,
-        serverTime: Date.now(),
-        message: "Status pengerjaan berhasil diambil."
-      });
-    } catch (errStatus) {
-      return jsonOut_({ status: "error", message: "Gagal membaca status: " + errStatus.toString() });
-    }
-  }
-
-  // ============================================================
-  // BUKA KUNCI / RESET 1 PESERTA
-  // data: { noPeserta, targets: [{ujianId, sheetName}] }
-  // Baris nilai dipindah ke __CBT_ARSIP__ (tidak hilang), status ditandai
-  // 'direset' agar HP murid ikut membersihkan data lokalnya.
-  // ============================================================
-  if (data.action === "admin_reset_peserta") {
-    if (!validasiAdminAkses_(props, data)) {
-      return jsonOut_({ status: "unauthorized", message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang." });
-    }
-    var noRst = normNo_(data.noPeserta);
-    var tgtRst = Array.isArray(data.targets) ? data.targets : [];
-    if (!noRst) return jsonOut_({ status: "error", message: "Nomor peserta kosong." });
-    var ssR = SpreadsheetApp.getActiveSpreadsheet();
-    var barisDiarsip = 0;
-    for (var t = 0; t < tgtRst.length; t++) {
-      var tg = tgtRst[t] || {};
-      if (!tg.ujianId) continue;
-      if (tg.sheetName) {
-        var shR = ssR.getSheetByName(String(tg.sheetName));
-        if (shR && apakahSheetHasil_(shR)) {
-          var rowR = cariBarisPeserta_(shR, noRst);
-          while (rowR) {
-            arsipkanBaris_(shR, rowR, "Reset peserta " + noRst);
-            shR.deleteRow(rowR);
-            barisDiarsip++;
-            rowR = cariBarisPeserta_(shR, noRst);
-          }
-        }
-      }
-      upsertStatus_(tg.ujianId, noRst, { status: "direset", pelanggaran: 0 });
-    }
-    return jsonOut_({ status: "success", barisDiarsip: barisDiarsip, message: "Peserta " + noRst + " berhasil direset." });
-  }
-
-  // ============================================================
-  // ALIHKAN NILAI: pindahkan hasil dari nomor keliru -> nomor sebenarnya
-  // data: { ujianId, sheetName, noSumber, noTarget, namaTarget, kelasTarget, mapel }
-  // ============================================================
-  if (data.action === "admin_alihkan_peserta") {
-    if (!validasiAdminAkses_(props, data)) {
-      return jsonOut_({ status: "unauthorized", message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang." });
-    }
-    var uid = String(data.ujianId || "").trim();
-    var src = normNo_(data.noSumber);
-    var dst = normNo_(data.noTarget);
-    if (!uid || !src || !dst) return jsonOut_({ status: "error", message: "Data pengalihan tidak lengkap." });
-    if (src === dst) return jsonOut_({ status: "error", message: "Nomor sumber dan target sama." });
-
-    var ctxA = bacaStatusRows_();
-    var stSrc = cariStatusRow_(ctxA.rows, uid, src);
-    var stDst = cariStatusRow_(ctxA.rows, uid, dst);
-    if (stDst && (stDst.status === "selesai" || stDst.status === "diskualifikasi")) {
-      return jsonOut_({ status: "error", message: "Nomor target (" + dst + ") sudah tercatat selesai/diskualifikasi pada ujian ini. Reset nomor target dulu bila perlu." });
-    }
-
-    var shA = data.sheetName ? SpreadsheetApp.getActiveSpreadsheet().getSheetByName(String(data.sheetName)) : null;
-    var rowSrc = 0, sheetDipindah = false, curang = false;
-    if (shA && apakahSheetHasil_(shA)) {
-      if (cariBarisPeserta_(shA, dst)) {
-        return jsonOut_({ status: "error", message: "Nomor target (" + dst + ") sudah punya baris nilai di sheet '" + shA.getName() + "'. Reset nomor target dulu bila perlu." });
-      }
-      rowSrc = cariBarisPeserta_(shA, src);
-    }
-
-    var statusAsal = stSrc && (stSrc.status === "selesai" || stSrc.status === "diskualifikasi") ? stSrc.status : "";
-    if (!rowSrc && !statusAsal) {
-      return jsonOut_({ status: "error", message: "Tidak ditemukan hasil pengerjaan nomor " + src + " pada ujian ini (baik di Sheets maupun status server)." });
-    }
-
-    if (rowSrc) {
-      var lastColA = shA.getLastColumn();
-      var rowValsA = shA.getRange(rowSrc, 1, 1, lastColA).getValues()[0];
-      var infoCurang = String(rowValsA[9] || "");
-      curang = infoCurang.indexOf("DISKUALIFIKASI") !== -1 || infoCurang.indexOf("AUTO-SUBMIT") !== -1;
-      var cellNo = shA.getRange(rowSrc, 2);
-      cellNo.setNumberFormat("@");
-      cellNo.setValue(dst);
-      if (data.namaTarget) shA.getRange(rowSrc, 3).setValue(String(data.namaTarget));
-      if (data.kelasTarget) shA.getRange(rowSrc, 4).setValue(String(data.kelasTarget));
-      shA.getRange(rowSrc, 10).setValue((infoCurang ? infoCurang + " " : "") + "[Dialihkan dari " + src + " oleh Admin]");
-      sheetDipindah = true;
-    }
-
-    var statusBaru = statusAsal || (curang ? "diskualifikasi" : "selesai");
-    upsertStatus_(uid, dst, {
-      status: statusBaru,
-      nama: data.namaTarget ? String(data.namaTarget) : (stSrc ? stSrc.nama : ""),
-      kelas: data.kelasTarget ? String(data.kelasTarget) : (stSrc ? stSrc.kelas : ""),
-      mapel: data.mapel ? String(data.mapel) : (stSrc ? stSrc.mapel : ""),
-      pelanggaran: stSrc ? stSrc.pelanggaran : 0
-    });
-    upsertStatus_(uid, src, { status: "direset", pelanggaran: 0 });
-
-    return jsonOut_({ status: "success", sheetDipindah: sheetDipindah, statusBaru: statusBaru, message: "Hasil dialihkan dari " + src + " ke " + dst + "." });
-  }
-
-  // ============================================================
-  // RESET SELURUH SESI: arsipkan semua baris nilai + kosongkan status
-  // ============================================================
-  if (data.action === "admin_reset_semua_status") {
-    if (!validasiAdminAkses_(props, data)) {
-      return jsonOut_({ status: "unauthorized", message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang." });
-    }
-    var ssAll = SpreadsheetApp.getActiveSpreadsheet();
-    var sheetsAll = ssAll.getSheets();
-    var totalArsip = 0;
-    for (var q = 0; q < sheetsAll.length; q++) {
-      var shq = sheetsAll[q];
-      if (!apakahSheetHasil_(shq)) continue;
-      var lastq = shq.getLastRow();
-      if (lastq < 2) continue;
-      var arsipq = ambilSheetTersembunyi_(ARSIP_SHEET_NAME_, ["Waktu Arsip", "Sheet Asal", "Alasan", "Data Baris →"]);
-      var waktuq = new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" });
-      var dataq = shq.getRange(2, 1, lastq - 1, shq.getLastColumn()).getValues();
-      var arsipRows = dataq.map(function(rw) {
-        return [waktuq, shq.getName(), "Reset seluruh sesi"].concat(rw.map(function(x) { return String(x); }));
-      });
-      var lebar = 3 + shq.getLastColumn();
-      arsipRows = arsipRows.map(function(rw) { while (rw.length < lebar) rw.push(""); return rw; });
-      arsipq.getRange(arsipq.getLastRow() + 1, 1, arsipRows.length, lebar).setValues(arsipRows);
-      shq.deleteRows(2, lastq - 1);
-      totalArsip += dataq.length;
-    }
-    var stCtx = bacaStatusRows_();
-    if (stCtx.sheet.getLastRow() >= 2) stCtx.sheet.deleteRows(2, stCtx.sheet.getLastRow() - 1);
-    return jsonOut_({ status: "success", barisDiarsip: totalArsip, message: "Seluruh status direset; " + totalArsip + " baris nilai dipindah ke arsip." });
-  }
-
   return null;
 }
 
@@ -587,11 +285,6 @@ function doPost(e) {
     if (data && data.action && String(data.action).indexOf("admin_") === 0) {
       var authResponse = handleAdminAuthAction_(data);
       if (authResponse) return authResponse;
-    }
-
-    // Laporan status 'sedang mengerjakan' + jumlah pelanggaran dari HP murid
-    if (data && data.action === "report_status") {
-      return handleReportStatus_(data);
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -650,7 +343,7 @@ function doPost(e) {
     if (lastRow > 1 && nomorId) {
       var pesertaColumnValues = sheet.getRange(2, 2, lastRow - 1, 1).getValues();
       for (var r = 0; r < pesertaColumnValues.length; r++) {
-        if (normNo_(pesertaColumnValues[r][0]) === normNo_(nomorId)) {
+        if (String(pesertaColumnValues[r][0]).trim() === nomorId) {
           return ContentService.createTextOutput(JSON.stringify({
             status: "error",
             message: "No. Peserta (" + nomorId + ") sudah pernah mengirimkan jawaban untuk ujian ini!"
@@ -700,26 +393,42 @@ function doPost(e) {
     sheet.autoResizeColumns(1, 11);
 
     // ============================================================
-    // Catat status di sheet __CBT_STATUS__ (kecil & cepat) agar Admin
-    // dan HP murid lain melihat status terbaru.
+    // Update status sesi di Cloud DB agar Admin melihat real-time
     // ============================================================
     try {
       var ujianId = String(data.ujian_id || "").trim();
       var noPesertaSubmit = String(data.no_peserta || data.nisn || "").trim();
       if (ujianId && noPesertaSubmit) {
+        var props = PropertiesService.getScriptProperties();
+        var cloudDb = bacaCloudDatabase_(props);
+        if (!cloudDb) cloudDb = {};
+        if (!cloudDb.statusSesi) cloudDb.statusSesi = {};
+        if (!cloudDb.statusSesi[ujianId]) {
+          cloudDb.statusSesi[ujianId] = { submitted: [], disqualified: [] };
+        }
+        var sesi = cloudDb.statusSesi[ujianId];
+        if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+        if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
+
+        // Tandai sebagai submitted
+        if (sesi.submitted.indexOf(noPesertaSubmit) === -1) {
+          sesi.submitted.push(noPesertaSubmit);
+        }
+
+        // Jika diskualifikasi / auto-submit karena curang, catat juga
         var statusKecurangan = String(data.status_kecurangan || "");
-        var diskualifikasi = statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1;
-        upsertStatus_(ujianId, noPesertaSubmit, {
-          status: diskualifikasi ? "diskualifikasi" : "selesai",
-          nama: String(data.nama || ""),
-          kelas: String(data.kelas || ""),
-          mapel: String(data.mapel || ""),
-          pelanggaran: diskualifikasi ? 3 : undefined
-        });
+        if (statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1) {
+          if (sesi.disqualified.indexOf(noPesertaSubmit) === -1) {
+            sesi.disqualified.push(noPesertaSubmit);
+          }
+        }
+
+        cloudDb.cloudUpdatedAt = new Date().toISOString();
+        simpanCloudDatabase_(props, cloudDb);
       }
     } catch (statusErr) {
       // Jangan gagalkan penyimpanan nilai hanya karena update status gagal
-      console.error("Gagal update status: " + statusErr.toString());
+      console.error("Gagal update statusSesi: " + statusErr.toString());
     }
 
     return ContentService.createTextOutput(JSON.stringify({
@@ -787,21 +496,10 @@ function doGet(e) {
       wajibNomorTerdaftar: db.wajibNomorTerdaftar !== false,
       pinPengawas: db.pinPengawas || "32OKU",
       resetSessionTimestamp: db.resetSessionTimestamp || 0,
-      resetKunciPerangkatTimestamp: db.resetKunciPerangkatTimestamp || 0,
       cloudUpdatedAt: db.cloudUpdatedAt || "",
       daftarSiswa: db.daftarSiswa || [],
       daftarUjian: safeDaftarUjian
     };
-
-    // Status pengerjaan terkini (siapa sudah selesai/diskualifikasi + daftar reset per peserta)
-    try {
-      var pubStatus = bangunStatusPublik_();
-      publicDb.statusSesi = pubStatus.statusSesi;
-      publicDb.resetPeserta = pubStatus.resetPeserta;
-    } catch (errPub) {
-      publicDb.statusSesi = {};
-      publicDb.resetPeserta = {};
-    }
 
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",

@@ -321,10 +321,6 @@
               <i class="fa-solid fa-mobile-screen-button text-amber-600"></i>
               <span>Reset Kunci Perangkat HP</span>
             </button>
-            <button onclick="muatStatusPengerjaanDariSheets()" id="btnMuatStatusSheets" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 px-3.5 py-2 rounded-xl font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer" title="Ambil status pengerjaan terbaru dari server (otomatis diperbarui tiap 10 detik)">
-              <i class="fa-solid fa-cloud-arrow-down text-indigo-600" id="iconMuatStatusSheets"></i>
-              <span id="teksMuatStatusSheets">Muat Status dari Server</span>
-            </button>
             <button onclick="hapusSemuaSiswaFilter()" class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-3 py-2 rounded-xl font-semibold text-xs transition flex items-center gap-1 cursor-pointer">
               <i class="fa-solid fa-trash"></i>
               <span>Hapus Siswa</span>
@@ -1442,9 +1438,6 @@
         inisialisasiDataDefault();
       }
 
-      // Status pengerjaan kini diambil dari server (bukan disimpan di database lokal)
-      if (dbSekolah && dbSekolah.statusSesi) delete dbSekolah.statusSesi;
-
       // Sync URL script global
       const urlInput = document.getElementById("googleScriptUrlGlobal");
       const activeGasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
@@ -1584,7 +1577,8 @@
           action: "admin_push_db",
           sessionToken,
           password: adminPassMem,
-          db: (() => { const salinan = Object.assign({}, dbSekolah); delete salinan.statusSesi; return salinan; })()
+          db: dbSekolah,
+          forceStatusSesi: forceStatusSesi === true
         });
 
         if (res.status === "success") {
@@ -1777,7 +1771,6 @@
 
     // Reset Kunci Perangkat HP Saja (Tanpa menghapus nilai/jawaban murid yang sudah selesai)
     function resetSemuaKunciPerangkatHanya() {
-      // 1. Bersihkan di browser Admin
       let count = 0;
       Object.keys(localStorage).forEach(key => {
         if (key.startsWith("cbt_device_lock_")) {
@@ -1785,20 +1778,7 @@
           count++;
         }
       });
-
-      // 2. Tandai di database Cloud agar setiap HP murid ikut membuka ikatannya saat sinkron berikutnya
-      dbSekolah.resetKunciPerangkatTimestamp = Date.now();
-      simpanDatabaseKeStorage();
-
-      if (!adaKoneksiCloud()) {
-        alert(`KUNCI IKATAN PERANGKAT BERHASIL DIRESET!\n\nSebanyak ${count} ikatan perangkat di browser ini telah dibebaskan.\nCatatan nilai & hasil ujian murid tidak dihapus.`);
-        return;
-      }
-      sinkronkanKeCloud(true).then(() => {
-        alert(`KUNCI IKATAN PERANGKAT BERHASIL DIRESET & DISINKRONKAN!\n\nSeluruh HP murid akan membuka ikatan perangkatnya otomatis saat terhubung ke server (maks. ±15 detik, atau saat murid menekan Muat Ulang).\nCatatan nilai & hasil ujian murid tidak dihapus.`);
-      }).catch((e) => {
-        alert(`Reset di browser ini berhasil, tetapi GAGAL dikirim ke Cloud (${e.message}).\nHP murid belum ikut ter-reset. Tekan tombol Sinkron Cloud lalu ulangi.`);
-      });
+      alert(`KUNCI IKATAN PERANGKAT BERHASIL DIRESET!\n\nSebanyak ${count} ikatan perangkat HP telah dibebaskan.\nHP kini dapat digunakan oleh murid shift berikutnya tanpa menghapus catatan nilai atau hasil ujian murid yang sudah selesai.`);
     }
 
     // Tab Navigasi Admin
@@ -1826,8 +1806,6 @@
       if (tab === 'siswa') {
         renderDaftarSiswa();
         populateDropdownKelasSiswa();
-        // Otomatis ambil status terbaru dari Google Sheets agar panel selalu up-to-date
-        muatStatusPengerjaanDariSheets(true).catch(() => {});
       }
     }
 
@@ -2287,62 +2265,38 @@
       }
     }
 
-    async function resetSemuaSesiPeserta() {
-      const cloud = adaKoneksiCloud();
-      const pesanCloud = cloud
-        ? "\n\nDi Google Sheets: seluruh baris nilai di sheet hasil ujian akan DIPINDAHKAN ke sheet tersembunyi '__CBT_ARSIP__' (tidak hilang permanen) dan status pengerjaan dikosongkan di server, agar murid bisa mengerjakan ulang tanpa ditolak sebagai 'sudah mengumpulkan'."
-        : "";
-      if (!confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, catatan pelanggaran, diskualifikasi, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali dengan status pelanggaran bersih (0/3)." + pesanCloud + "\n\nJANGAN lakukan ini di tengah ujian sungguhan. Lanjutkan?")) {
-        return;
+    function resetSemuaSesiPeserta() {
+      if (confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, catatan pelanggaran, diskualifikasi, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali dengan status pelanggaran bersih (0/3).\n\nPerubahan akan langsung disinkronkan ke Cloud agar berlaku di semua perangkat.")) {
+        // 1. Bersihkan localStorage di browser Admin
+        Object.keys(localStorage).forEach(key => {
+          if (
+            key.startsWith("cbt_submitted_") ||
+            key.startsWith("cbt_disqualified_") ||
+            key.startsWith("cbt_pelanggaran_") ||
+            key.startsWith("cbt_jawaban_") ||
+            key.startsWith("cbt_device_lock_") ||
+            key === "cbt_submitted_pesertas"
+          ) {
+            localStorage.removeItem(key);
+          }
+        });
+
+        // 2. Bersihkan statusSesi di Cloud DB (ini yang membuat status tampil di Admin dari mana saja)
+        dbSekolah.statusSesi = {};
+        dbSekolah.resetSessionTimestamp = Date.now();
+        simpanDatabaseKeStorage();
+
+        // 3. Langsung push ke Cloud agar murid & Admin lain ikut ter-reset (forceStatusSesi = true)
+        sinkronkanKeCloud(true, true).then(() => {
+          renderDaftarSiswa();
+          updateStatistik();
+          alert("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat telah berhasil direset (0/3 pelanggaran).\n\nData sudah disinkronkan ke Cloud. Seluruh murid kini dapat masuk kembali.");
+        }).catch(() => {
+          renderDaftarSiswa();
+          updateStatistik();
+          alert("Reset lokal berhasil, namun gagal sinkron ke Cloud. Silakan tekan tombol Sinkron Cloud secara manual.");
+        });
       }
-
-      // 1. Bersihkan localStorage di browser Admin
-      Object.keys(localStorage).forEach(key => {
-        if (
-          key.startsWith("cbt_submitted_") ||
-          key.startsWith("cbt_disqualified_") ||
-          key.startsWith("cbt_pelanggaran_") ||
-          key.startsWith("cbt_jawaban_") ||
-          key.startsWith("cbt_device_lock_") ||
-          key === "cbt_submitted_pesertas"
-        ) {
-          localStorage.removeItem(key);
-        }
-      });
-
-      // 2. Server: arsipkan nilai + kosongkan status (harus berhasil dulu sebelum timestamp reset disebar)
-      let infoArsip = "";
-      if (cloud) {
-        try {
-          const res = await panggilAdminGas("admin_reset_semua_status");
-          infoArsip = `\n${res.barisDiarsip || 0} baris nilai dipindah ke sheet arsip.`;
-          statusFromSheetsCache = {};
-          statusServerCache = { statusSesi: {}, working: {} };
-        } catch (e) {
-          alert("GAGAL mereset status di server:\n" + e.message + "\n\nReset dibatalkan agar data tetap konsisten. Silakan login ulang lalu coba lagi.");
-          return;
-        }
-      }
-
-      // 3. Sebarkan timestamp reset ke seluruh HP murid lewat database Cloud
-      dbSekolah.resetSessionTimestamp = Date.now();
-      dbSekolah.resetKunciPerangkatTimestamp = dbSekolah.resetSessionTimestamp;
-      simpanDatabaseKeStorage();
-
-      const selesai = (pesan) => {
-        renderDaftarSiswa();
-        updateStatistik();
-        alert(pesan);
-      };
-      if (!cloud) {
-        selesai("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat di browser ini telah direset (0/3 pelanggaran).");
-        return;
-      }
-      sinkronkanKeCloud(true).then(() => {
-        selesai("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat berhasil direset & disinkronkan ke Cloud (0/3 pelanggaran)." + infoArsip + "\n\nHP murid akan ter-reset otomatis dalam ±15 detik.");
-      }).catch((e) => {
-        selesai("Status di server sudah direset, tetapi penyebaran ke HP murid GAGAL (" + e.message + ").\nTekan tombol Sinkron Cloud secara manual agar HP murid ikut ter-reset." + infoArsip);
-      });
     }
 
     function bukaPortalMurid() {
@@ -2601,94 +2555,34 @@
       });
     }
 
-    // ==========================================================
-    // STATUS PENGERJAAN DARI SERVER (Google Apps Script)
-    // Di GitHub Pages, data pengerjaan ada di HP murid, bukan di komputer Admin.
-    // Karena itu Admin mengambil status dari server: sheet status + rekap Sheets.
-    // ==========================================================
-    let statusFromSheetsCache = {};   // key = nama sheet `${mapel} (${kelas})` -> { submitted: [] }
-    let statusServerCache = { statusSesi: {}, working: {} };
-    let statusServerSudahDimuat = false;
-    let statusServerWaktuLokal = 0;   // jam Admin saat data terakhir diambil
-    let statusServerSelisihJam = 0;   // selisih jam Admin vs server (ms)
-    let sedangMuatStatus = false;
-
-    function adaKoneksiCloud() {
-      return Boolean(dbSekolah.googleScriptUrl || ambilGasUrlTerbaru());
-    }
-
-    // Pemanggil aksi admin ke server dengan penanganan sesi seragam.
-    async function panggilAdminGas(action, extra) {
-      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
-      if (!gasUrl) throw new Error("URL Google Apps Script belum diisi.");
-      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
-      if (!sessionToken && !adminPassMem) {
-        throw new Error("Sesi server belum aktif. Klik tombol 'Kunci' lalu login ulang sekali.");
-      }
-      const res = await panggilServerAuthGas(gasUrl, Object.assign({ action, sessionToken, password: adminPassMem }, extra || {}));
-      if (res.status === "unauthorized") {
-        sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
-        throw new Error(res.message || "Sesi server kedaluwarsa. Silakan kunci & login ulang.");
-      }
-      if (res.status !== "success") throw new Error(res.message || "Server menolak permintaan.");
-      return res;
-    }
-
-    function namaSheetUjian(u) {
-      return `${u.mapel} (${u.kelas})`;
-    }
-
-    function umurLaporanMenit(ts) {
-      const jamServerSekarang = Date.now() - statusServerSelisihJam;
-      return Math.max(0, Math.round((jamServerSekarang - ts) / 60000));
-    }
-
-    // Periksa status sesi siswa di setiap mata pelajaran
+    // Helper: Periksa status sesi siswa di setiap mata pelajaran
+    // Prioritas: statusSesi di Cloud DB (lintas perangkat) → fallback localStorage
     function periksaStatusSiswaDiSemuaUjian(noPeserta) {
       const listUjian = dbSekolah.daftarUjian || [];
       const catatan = [];
-      const noUpper = String(noPeserta).toUpperCase();
-      const modeCloud = adaKoneksiCloud();
-      const inList = (arr) => Array.isArray(arr) && arr.some(n => String(n).toUpperCase() === noUpper);
+      const statusSesiCloud = dbSekolah.statusSesi || {};
 
       listUjian.forEach(u => {
-        let isSubmitted = false;
-        let isDisqualified = false;
-        let sedangKerja = null;
-
-        if (modeCloud) {
-          // Sumber 1: rekap baris nilai di Google Sheets
-          const sheetStatus = statusFromSheetsCache[namaSheetUjian(u)];
-          if (sheetStatus && inList(sheetStatus.submitted)) isSubmitted = true;
-
-          // Sumber 2: sheet status server
-          const sesi = (statusServerCache.statusSesi || {})[u.id];
-          if (sesi) {
-            if (inList(sesi.submitted)) isSubmitted = true;
-            if (inList(sesi.disqualified)) isDisqualified = true;
-          }
-          const kerja = (statusServerCache.working || {})[u.id];
-          if (kerja) {
-            const kunci = Object.keys(kerja).find(k => k.toUpperCase() === noUpper);
-            if (kunci) sedangKerja = kerja[kunci];
-          }
-        } else {
-          // Mode lokal (tanpa cloud): admin & murid memakai browser yang sama
-          const subList = JSON.parse(localStorage.getItem(`cbt_submitted_${u.id}`) || "[]");
-          const disqList = JSON.parse(localStorage.getItem(`cbt_disqualified_${u.id}`) || "[]");
-          if (inList(subList)) isSubmitted = true;
-          if (inList(disqList)) isDisqualified = true;
+        // Ambil dari Cloud dulu
+        let submittedList = [];
+        let disqList = [];
+        if (statusSesiCloud[u.id]) {
+          submittedList = Array.isArray(statusSesiCloud[u.id].submitted) ? statusSesiCloud[u.id].submitted : [];
+          disqList = Array.isArray(statusSesiCloud[u.id].disqualified) ? statusSesiCloud[u.id].disqualified : [];
         }
 
-        if (isDisqualified) {
+        // Fallback ke localStorage (untuk kompatibilitas sesi lama / offline)
+        if (submittedList.length === 0 && disqList.length === 0) {
+          const keySubmitted = `cbt_submitted_${u.id}`;
+          submittedList = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
+          const keyDisqualified = `cbt_disqualified_${u.id}`;
+          disqList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
+        }
+
+        if (disqList.includes(noPeserta)) {
           catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] bg-red-100 text-red-800 font-bold px-1.5 py-0.5 rounded border border-red-300"><i class="fa-solid fa-ban text-[9px]"></i> Diskualifikasi: ${u.mapel}</span>`);
-        } else if (isSubmitted) {
+        } else if (submittedList.includes(noPeserta)) {
           catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded border border-emerald-300"><i class="fa-solid fa-check text-[9px]"></i> Selesai: ${u.mapel}</span>`);
-        } else if (sedangKerja) {
-          const menit = umurLaporanMenit(sedangKerja.ts);
-          const pel = Number(sedangKerja.pelanggaran) || 0;
-          const warna = pel >= 2 ? "bg-orange-100 text-orange-800 border-orange-300" : "bg-amber-100 text-amber-800 border-amber-300";
-          catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] ${warna} font-bold px-1.5 py-0.5 rounded border" title="Laporan terakhir ${menit} menit lalu"><i class="fa-solid fa-pen text-[9px]"></i> Mengerjakan: ${u.mapel}${pel > 0 ? ` (${pel}/3 pelanggaran)` : ""}</span>`);
         }
       });
 
@@ -2697,64 +2591,6 @@
       }
       return `<div class="flex flex-wrap gap-1">${catatan.join('')}</div>`;
     }
-
-    // Ambil status pengerjaan dari server. silent=true: tanpa alert (dipakai auto-refresh).
-    async function muatStatusPengerjaanDariSheets(silent = false) {
-      if (silent !== true) silent = false;
-      if (sedangMuatStatus) return;
-      if (!adaKoneksiCloud()) {
-        if (!silent) alert("URL Google Apps Script belum diisi!");
-        return;
-      }
-      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
-      if (!sessionToken && !adminPassMem) {
-        if (!silent) alert("Silakan kunci & login ulang terlebih dahulu agar sesi Cloud aktif.");
-        return;
-      }
-
-      const btn = document.getElementById("btnMuatStatusSheets");
-      const icon = document.getElementById("iconMuatStatusSheets");
-      const teks = document.getElementById("teksMuatStatusSheets");
-      sedangMuatStatus = true;
-      if (!silent) {
-        if (btn) btn.disabled = true;
-        if (teks) teks.textContent = "Mengambil...";
-      }
-      if (icon) icon.className = "fa-solid fa-spinner fa-spin text-indigo-600";
-
-      try {
-        const res = await panggilAdminGas("admin_get_submission_status");
-        statusFromSheetsCache = res.statusFromSheets || {};
-        statusServerCache = { statusSesi: res.statusSesi || {}, working: res.working || {} };
-        statusServerSudahDimuat = true;
-        statusServerWaktuLokal = Date.now();
-        statusServerSelisihJam = res.serverTime ? (Date.now() - Number(res.serverTime)) : 0;
-
-        renderDaftarSiswa();
-        updateStatistik();
-
-        if (teks) {
-          let totalPeserta = 0;
-          Object.values(statusFromSheetsCache).forEach(x => { totalPeserta += (x.submitted || []).length; });
-          teks.textContent = silent ? "Muat Status dari Server" : `Status dimuat (${totalPeserta} submit)`;
-          if (!silent) setTimeout(() => { teks.textContent = "Muat Status dari Server"; }, 3000);
-        }
-      } catch (e) {
-        if (!silent) alert("Gagal memuat status dari server: " + e.message);
-        if (teks) teks.textContent = "Muat Status dari Server";
-      } finally {
-        sedangMuatStatus = false;
-        if (btn) btn.disabled = false;
-        if (icon) icon.className = "fa-solid fa-cloud-arrow-down text-indigo-600";
-      }
-    }
-
-    // Auto-refresh status tiap 10 detik selama tab "Data Peserta" terbuka
-    setInterval(() => {
-      const tabSiswa = document.getElementById("kontenTabSiswa");
-      if (!tabSiswa || tabSiswa.classList.contains("hidden") || document.hidden) return;
-      muatStatusPengerjaanDariSheets(true).catch(() => {});
-    }, 10000);
 
     function populateDropdownKelasSiswa() {
       const select = document.getElementById("filterKelasSiswa");
@@ -3014,72 +2850,67 @@
     // ==========================================
     // FITUR PENYELAMAT TU: RESET & ALIKHAN SESI
     // ==========================================
-    async function resetSesiMuridTunggal(noPeserta, nama) {
-      const cloud = adaKoneksiCloud();
-      if (!confirm(`Buka kunci & reset sesi pengerjaan khusus untuk:\n\n👤 Nama: ${nama}\n🏷️ No. Peserta: ${noPeserta}\n\nIni akan menghapus status 'Sudah Selesai' dan catatan pelanggaran HANYA untuk nomor peserta ini, sehingga murid dapat masuk kembali tanpa menghapus data murid lainnya.` + (cloud ? "\n\nBaris nilai murid ini di Google Sheets akan DIPINDAHKAN ke sheet arsip tersembunyi '__CBT_ARSIP__' (tidak hilang permanen)." : "") + "\n\nLanjutkan?")) {
+    function resetSesiMuridTunggal(noPeserta, nama) {
+      if (!confirm(`Buka kunci & reset sesi pengerjaan khusus untuk:\n\n👤 Nama: ${nama}\n🏷️ No. Peserta: ${noPeserta}\n\nIni akan menghapus status 'Sudah Selesai' dan catatan pelanggaran HANYA untuk nomor peserta ini, sehingga murid dapat masuk kembali tanpa menghapus data murid lainnya.\n\nPerubahan akan disinkronkan ke Cloud. Lanjutkan?`)) {
         return;
       }
 
       const listUjian = dbSekolah.daftarUjian || [];
-      const noUpper = String(noPeserta).toUpperCase();
 
-      // 1. Server dulu (jika cloud aktif): arsipkan baris nilai + tandai 'direset' agar HP murid ikut bersih
-      let infoArsip = "";
-      if (cloud) {
-        try {
-          const res = await panggilAdminGas("admin_reset_peserta", {
-            noPeserta: noUpper,
-            targets: listUjian.map(u => ({ ujianId: u.id, sheetName: namaSheetUjian(u) }))
-          });
-          if (res.barisDiarsip) infoArsip = `\n${res.barisDiarsip} baris nilai dipindah ke sheet arsip.`;
-        } catch (e) {
-          alert("GAGAL mereset di server:\n" + e.message + "\n\nTidak ada perubahan yang dilakukan.");
-          return;
-        }
-      }
-
-      // 2. Bersihkan localStorage di browser Admin (berguna untuk mode lokal / uji coba di laptop admin)
+      // 1. Bersihkan localStorage di browser Admin
       listUjian.forEach(u => {
         const keySub = `cbt_submitted_${u.id}`;
         let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
-        subList = subList.filter(n => String(n).toUpperCase() !== noUpper);
-        localStorage.setItem(keySub, JSON.stringify(subList));
+        if (subList.includes(noPeserta)) {
+          subList = subList.filter(n => n !== noPeserta);
+          localStorage.setItem(keySub, JSON.stringify(subList));
+        }
 
         const keyDisq = `cbt_disqualified_${u.id}`;
         let disqList = JSON.parse(localStorage.getItem(keyDisq) || "[]");
-        disqList = disqList.filter(n => String(n).toUpperCase() !== noUpper);
-        localStorage.setItem(keyDisq, JSON.stringify(disqList));
+        if (disqList.includes(noPeserta)) {
+          disqList = disqList.filter(n => n !== noPeserta);
+          localStorage.setItem(keyDisq, JSON.stringify(disqList));
+        }
 
         localStorage.removeItem(`cbt_pelanggaran_${noPeserta}_${u.id}`);
         localStorage.removeItem(`cbt_jawaban_${noPeserta}_${u.id}`);
 
+        // Buka ikatan kunci perangkat jika terkunci atas nama murid ini
         const keyDevice = `cbt_device_lock_${u.id}`;
         const devStr = localStorage.getItem(keyDevice);
         if (devStr) {
           try {
             const dev = JSON.parse(devStr);
-            if (dev && String(dev.noPeserta).toUpperCase() === noUpper) localStorage.removeItem(keyDevice);
-          } catch (e) {}
+            if (dev && dev.noPeserta === noPeserta) {
+              localStorage.removeItem(keyDevice);
+            }
+          } catch(e) {}
         }
       });
 
-      // 3. Perbarui tampilan segera, lalu muat ulang dari server
-      Object.keys(statusFromSheetsCache).forEach(k => {
-        const x = statusFromSheetsCache[k];
-        if (x && Array.isArray(x.submitted)) x.submitted = x.submitted.filter(n => String(n).toUpperCase() !== noUpper);
+      // 2. Bersihkan juga di statusSesi Cloud
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      listUjian.forEach(u => {
+        if (!dbSekolah.statusSesi[u.id]) return;
+        const sesi = dbSekolah.statusSesi[u.id];
+        if (Array.isArray(sesi.submitted)) {
+          sesi.submitted = sesi.submitted.filter(n => n !== noPeserta);
+        }
+        if (Array.isArray(sesi.disqualified)) {
+          sesi.disqualified = sesi.disqualified.filter(n => n !== noPeserta);
+        }
       });
-      Object.keys(statusServerCache.statusSesi || {}).forEach(uid => {
-        const x = statusServerCache.statusSesi[uid];
-        if (x.submitted) x.submitted = x.submitted.filter(n => String(n).toUpperCase() !== noUpper);
-        if (x.disqualified) x.disqualified = x.disqualified.filter(n => String(n).toUpperCase() !== noUpper);
-      });
-      Object.keys(statusServerCache.working || {}).forEach(uid => {
-        Object.keys(statusServerCache.working[uid]).forEach(k => { if (k.toUpperCase() === noUpper) delete statusServerCache.working[uid][k]; });
-      });
-      renderDaftarSiswa();
-      if (cloud) muatStatusPengerjaanDariSheets(true).catch(() => {});
+      simpanDatabaseKeStorage();
 
-      alert(`KUNCI BERHASIL DIBUKA${cloud ? " & DISINKRONKAN" : ""}!\n\nNomor Peserta ${noPeserta} (${nama}) kini bebas dan dapat login kembali untuk mengerjakan ujian.` + (cloud ? `${infoArsip}\n\nHP murid akan membersihkan data lokalnya otomatis dalam ±15 detik (atau saat murid menekan Muat Ulang).` : ""));
+      // 3. Push ke Cloud (forceStatusSesi = true agar penghapusan status tidak tertimpa merge)
+      sinkronkanKeCloud(true, true).then(() => {
+        renderDaftarSiswa();
+        alert(`KUNCI BERHASIL DIBUKA & DISINKRONKAN!\n\nNomor Peserta ${noPeserta} (${nama}) kini telah bebas dan dapat langsung login kembali untuk mengerjakan ujian.`);
+      }).catch(() => {
+        renderDaftarSiswa();
+        alert(`Kunci lokal berhasil dibuka, namun gagal sinkron ke Cloud.\nSilakan tekan tombol Sinkron Cloud secara manual.`);
+      });
     }
 
     let noSumberSedangDialihkan = "";
@@ -3124,7 +2955,7 @@
       }
     }
 
-    async function eksekusiAlihkanNilai() {
+    function eksekusiAlihkanNilai() {
       const noSumber = document.getElementById("alihkanNoSumber").value.trim().toUpperCase();
       const noTarget = document.getElementById("alihkanNoTarget").value.trim().toUpperCase();
       const idUjian = document.getElementById("alihkanSelectUjian").value;
@@ -3140,49 +2971,27 @@
 
       const ujian = (dbSekolah.daftarUjian || []).find(u => u.id === idUjian);
       const namaUjian = ujian ? ujian.mapel : idUjian;
-      const siswaTarget = (dbSekolah.daftarSiswa || []).find(s => String(s.noPeserta).toUpperCase() === noTarget);
-      const cloud = adaKoneksiCloud();
 
-      const btnEksekusi = document.querySelector("#modalAlihkanNilai button[onclick='eksekusiAlihkanNilai()']");
-      if (btnEksekusi) btnEksekusi.disabled = true;
-
-      // 1. Server dulu: memindahkan baris nilai di Sheets + status. Menolak jika target sudah punya hasil.
-      let sheetDipindah = false;
-      if (cloud) {
-        try {
-          const res = await panggilAdminGas("admin_alihkan_peserta", {
-            ujianId: idUjian,
-            sheetName: ujian ? namaSheetUjian(ujian) : "",
-            mapel: ujian ? namaSheetUjian(ujian) : "",
-            noSumber,
-            noTarget,
-            namaTarget: siswaTarget ? siswaTarget.nama : "",
-            kelasTarget: siswaTarget ? siswaTarget.kelas : ""
-          });
-          sheetDipindah = res.sheetDipindah === true;
-        } catch (e) {
-          if (btnEksekusi) btnEksekusi.disabled = false;
-          alert("PENGALIHAN GAGAL:\n" + e.message + "\n\nTidak ada perubahan yang dilakukan.");
-          return;
-        }
-      }
-      if (btnEksekusi) btnEksekusi.disabled = false;
-
-      // 2. Pindahkan status di localStorage browser Admin (mode lokal / uji coba)
+      // 1. Pindahkan status submit di localStorage
       const keySub = `cbt_submitted_${idUjian}`;
       let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
-      const sumberPernahSubmit = subList.map(n => String(n).toUpperCase()).includes(noSumber);
-      subList = subList.filter(n => String(n).toUpperCase() !== noSumber);
-      if ((sumberPernahSubmit || !cloud) && !subList.map(n => String(n).toUpperCase()).includes(noTarget)) subList.push(noTarget);
+      subList = subList.filter(n => n !== noSumber);
+      if (!subList.includes(noTarget)) {
+        subList.push(noTarget);
+      }
       localStorage.setItem(keySub, JSON.stringify(subList));
 
+      // 2. Pindahkan status diskualifikasi di localStorage (jika ada)
       const keyDisq = `cbt_disqualified_${idUjian}`;
       const oldDisq = JSON.parse(localStorage.getItem(keyDisq) || "[]");
       const sumberPernahDisq = oldDisq.map(n => String(n).toUpperCase()).includes(noSumber);
       let disqList = oldDisq.filter(n => String(n).toUpperCase() !== noSumber);
-      if (sumberPernahDisq && !disqList.map(n => String(n).toUpperCase()).includes(noTarget)) disqList.push(noTarget);
+      if (sumberPernahDisq && !disqList.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        disqList.push(noTarget);
+      }
       localStorage.setItem(keyDisq, JSON.stringify(disqList));
 
+      // 3. Pindahkan progress jawaban lokal (jika masih ada di browser Admin)
       const keyJawabanSumber = `cbt_jawaban_${noSumber}_${idUjian}`;
       const savedJawaban = localStorage.getItem(keyJawabanSumber);
       if (savedJawaban) {
@@ -3190,20 +2999,52 @@
         localStorage.removeItem(keyJawabanSumber);
       }
 
+      // 4. Bersihkan kunci perangkat jika terkunci atas nama sumber
       const keyDevice = `cbt_device_lock_${idUjian}`;
       const devStr = localStorage.getItem(keyDevice);
       if (devStr) {
         try {
           const dev = JSON.parse(devStr);
-          if (dev && String(dev.noPeserta).toUpperCase() === noSumber) localStorage.removeItem(keyDevice);
+          if (dev && String(dev.noPeserta).toUpperCase() === noSumber) {
+            localStorage.removeItem(keyDevice);
+          }
         } catch (e) {}
       }
 
-      tutupModalAlihkanNilai();
-      renderDaftarSiswa();
-      if (cloud) muatStatusPengerjaanDariSheets(true).catch(() => {});
+      // 5. Update statusSesi di Cloud DB agar panel Admin lintas perangkat ikut berubah
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      if (!dbSekolah.statusSesi[idUjian]) {
+        dbSekolah.statusSesi[idUjian] = { submitted: [], disqualified: [] };
+      }
+      const sesi = dbSekolah.statusSesi[idUjian];
+      if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+      if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
 
-      alert(`PENGALIHAN SUKSES${cloud ? " & TERSINKRON" : ""}!\n\nHasil pengerjaan ujian '${namaUjian}' telah dialihkan dari ${noSumber} → ${noTarget}.\n\nNomor ${noSumber} kini bebas dan murid pemilik aslinya bisa mengerjakan sendiri.` + (cloud ? (sheetDipindah ? `\n\nBaris nilai di Google Sheets juga sudah dipindah ke nomor ${noTarget}${siswaTarget ? ` (${siswaTarget.nama}, ${siswaTarget.kelas})` : ""}.` : `\n\nCatatan: baris nilai tidak ditemukan di Google Sheets (hanya status yang dipindah).`) + `\n\nHP murid akan memperbarui statusnya otomatis dalam ±15 detik.` : ""));
+      // Pindahkan submitted
+      sesi.submitted = sesi.submitted.filter(n => String(n).toUpperCase() !== noSumber);
+      if (!sesi.submitted.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.submitted.push(noTarget);
+      }
+
+      // Pindahkan disqualified (jika ada)
+      const pernahDisqCloud = sesi.disqualified.map(n => String(n).toUpperCase()).includes(noSumber);
+      sesi.disqualified = sesi.disqualified.filter(n => String(n).toUpperCase() !== noSumber);
+      if (pernahDisqCloud && !sesi.disqualified.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.disqualified.push(noTarget);
+      }
+
+      simpanDatabaseKeStorage();
+
+      tutupModalAlihkanNilai();
+
+      // 6. Sinkronkan ke Cloud
+      sinkronkanKeCloud(true, true).then(() => {
+        renderDaftarSiswa();
+        alert(`PENGALIHAN SUKSES & TERSINKRON!\n\nHasil pengerjaan ujian '${namaUjian}' telah berhasil dialihkan dari ${noSumber} → ${noTarget}.\n\nNomor ${noSumber} kini telah bebas. Murid pemilik asli nomor tersebut sudah bisa masuk untuk mengerjakan ujiannya sendiri.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama. Silakan edit manual di Spreadsheet jika diperlukan.`);
+      }).catch(() => {
+        renderDaftarSiswa();
+        alert(`Pengalihan lokal berhasil, namun gagal sinkron ke Cloud.\nSilakan tekan tombol Sinkron Cloud secara manual.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama.`);
+      });
     }
   </script>
 </body>

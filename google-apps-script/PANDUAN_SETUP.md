@@ -42,14 +42,3 @@ Ikuti langkah mudah berikut untuk menghubungkan aplikasi ujian ke Google Spreads
 ### Selesai!
 URL yang Anda salin tersebut adalah **Webhook URL**. 
 Tinggal masukkan URL tersebut ke **Portal Guru** saat membuat ujian, dan semua jawaban murid akan otomatis masuk ke spreadsheet ini secara teratur per mata pelajaran!
-
----
-
-### Memperbarui Code.gs (setelah ada versi baru)
-1. Buka Apps Script, hapus isi lama, tempel `Code.gs` terbaru, simpan.
-2. Klik **Terapkan (Deploy) → Kelola penerapan (Manage deployments)**.
-3. Klik ikon pensil pada penerapan yang ada → **Versi: Versi baru (New version)** → **Terapkan**.
-4. URL `/exec` **tidak berubah**, jadi tidak perlu mengubah `config.js`.
-
-Sheet tersembunyi yang dibuat otomatis oleh script (jangan dihapus saat ujian berlangsung):
-`__CBT_CLOUD_DB__` (soal & jadwal), `__CBT_STATUS__` (status pengerjaan), `__CBT_ARSIP__` (arsip nilai yang di-reset/dihapus).

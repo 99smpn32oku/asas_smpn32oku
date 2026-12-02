@@ -668,83 +668,6 @@
       }, 15000);
     });
 
-    // ==========================================
-    // LAPORAN STATUS KE SERVER & SINKRON RESET DARI ADMIN
-    // (di GitHub Pages data murid ada di HP masing-masing, jadi harus
-    //  dilaporkan ke server agar tercatat di komputer Admin)
-    // ==========================================
-    function kirimStatusKeServer() {
-      try {
-        const url = (dbSekolah && dbSekolah.googleScriptUrl) || localStorage.getItem("cbt_google_script_url");
-        if (!url || !identitasMurid || !identitasMurid.noPeserta || !paketSoalAktif) return;
-        fetch(url, {
-          method: "POST",
-          mode: "no-cors",
-          keepalive: true,
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "report_status",
-            ujian_id: paketSoalAktif.id,
-            no_peserta: identitasMurid.noPeserta,
-            nama: identitasMurid.nama,
-            kelas: identitasMurid.kelas,
-            mapel: `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`,
-            pelanggaran: jumlahPelanggaran
-          })
-        }).catch(() => {});
-      } catch (e) {}
-    }
-
-    function bersihkanSesiLokalPeserta(ujianId, noPeserta) {
-      const noUp = String(noPeserta).toUpperCase();
-      ["cbt_submitted_", "cbt_disqualified_"].forEach(prefix => {
-        const key = prefix + ujianId;
-        try {
-          const arr = JSON.parse(localStorage.getItem(key) || "[]");
-          const baru = arr.filter(n => String(n).toUpperCase() !== noUp);
-          if (baru.length !== arr.length) localStorage.setItem(key, JSON.stringify(baru));
-        } catch (e) {}
-      });
-      localStorage.removeItem(`cbt_pelanggaran_${noPeserta}_${ujianId}`);
-      localStorage.removeItem(`cbt_jawaban_${noPeserta}_${ujianId}`);
-      localStorage.removeItem(`cbt_pelanggaran_${noUp}_${ujianId}`);
-      localStorage.removeItem(`cbt_jawaban_${noUp}_${ujianId}`);
-      const keyDevice = `cbt_device_lock_${ujianId}`;
-      try {
-        const dev = JSON.parse(localStorage.getItem(keyDevice) || "null");
-        if (dev && String(dev.noPeserta).toUpperCase() === noUp) localStorage.removeItem(keyDevice);
-      } catch (e) {}
-    }
-
-    // Terapkan perintah reset dari Admin (per peserta & reset kunci perangkat) ke HP ini
-    function terapkanResetDariServer() {
-      if (!dbSekolah || sedangUjianAktif) return;
-
-      const tsKunci = Number(dbSekolah.resetKunciPerangkatTimestamp || 0);
-      const lastKunci = Number(localStorage.getItem("cbt_last_reset_kunci_ts") || 0);
-      if (tsKunci > lastKunci) {
-        Object.keys(localStorage).forEach(key => {
-          if (key.startsWith("cbt_device_lock_")) localStorage.removeItem(key);
-        });
-        localStorage.setItem("cbt_last_reset_kunci_ts", String(tsKunci));
-      }
-
-      const rp = dbSekolah.resetPeserta || {};
-      let seen = {};
-      try { seen = JSON.parse(localStorage.getItem("cbt_reset_peserta_seen") || "{}"); } catch (e) {}
-      let berubah = false;
-      Object.keys(rp).forEach(key => {
-        const ts = Number(rp[key]) || 0;
-        if (ts <= Number(seen[key] || 0)) return;
-        const idx = key.indexOf("|");
-        if (idx < 1) return;
-        bersihkanSesiLokalPeserta(key.slice(0, idx), key.slice(idx + 1));
-        seen[key] = ts;
-        berubah = true;
-      });
-      if (berubah) localStorage.setItem("cbt_reset_peserta_seen", JSON.stringify(seen));
-    }
-
     function ambilUrlServerCloud() {
       try {
         const params = new URLSearchParams(window.location.search);
@@ -867,9 +790,6 @@
             localStorage.setItem("cbt_last_reset_ts", String(dbSekolah.resetSessionTimestamp));
           }
         }
-
-        // Reset per peserta / reset kunci perangkat yang diperintahkan Admin lewat server
-        terapkanResetDariServer();
       } else {
         // Fallback jika hanya ada paket soal tunggal lama
         const paketLama = localStorage.getItem("cbt_paket_soal_aktif");
@@ -1463,23 +1383,6 @@
         } catch (e) {}
       }
 
-      // 0b. Cek status resmi dari server (berlaku lintas HP, bukan hanya HP ini)
-      {
-        const sesiServer = (dbSekolah.statusSesi || {})[paketSoalAktif.id];
-        const noUp = noPeserta.toUpperCase();
-        const dalamDaftar = (arr) => Array.isArray(arr) && arr.some(n => String(n).toUpperCase() === noUp);
-        if (sesiServer && dalamDaftar(sesiServer.disqualified)) {
-          errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> tercatat <b>DIDISKUALIFIKASI</b> di server untuk ujian ini. Silakan lapor ke pengawas/guru.`;
-          errDiv.classList.remove("hidden");
-          return;
-        }
-        if (sesiServer && dalamDaftar(sesiServer.submitted)) {
-          errDiv.innerHTML = `<i class="fa-solid fa-circle-check text-blue-600"></i> <b>UJIAN TELAH SELESAI</b><br>Nomor Peserta <b>${noPeserta}</b> sudah tercatat mengumpulkan ujian ini di server. Jika Anda merasa belum mengerjakan, lapor ke pengawas.`;
-          errDiv.classList.remove("hidden");
-          return;
-        }
-      }
-
       // 1. Cek apakah No. Peserta pernah DIDISKUALIFIKASI karena pelanggaran anti-curang
       const keyDisqualified = `cbt_disqualified_${paketSoalAktif.id}`;
       const disqualifiedList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
@@ -1651,9 +1554,6 @@
       document.getElementById("layarKonfirmasi").classList.add("hidden");
       document.getElementById("layarUjian").classList.remove("hidden");
       sedangUjianAktif = true;
-
-      // Laporkan ke server: murid ini mulai mengerjakan (tercatat di komputer Admin)
-      kirimStatusKeServer();
 
       mulaiTimer();
       tampilkanSoal(0);
@@ -2295,8 +2195,7 @@
           await fetch(scriptUrl, {
             method: "POST",
             mode: "no-cors",
-            keepalive: true,
-            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           });
         } catch (e) {
@@ -2381,7 +2280,6 @@
         localStorage.setItem(keyPelanggaran, jumlahPelanggaran);
       }
 
-      if (jumlahPelanggaran < MAX_PELANGGARAN) kirimStatusKeServer(); // pelanggaran ke-3 otomatis terlapor lewat pengumpulan jawaban
       document.getElementById("angkaPelanggaran").textContent = `${jumlahPelanggaran} / ${MAX_PELANGGARAN}`;
       document.getElementById("pesanPelanggaran").textContent = `Terdeteksi: ${alasan}!`;
 
