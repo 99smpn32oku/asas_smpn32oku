@@ -2290,6 +2290,7 @@
         // 2. Bersihkan statusSesi di Cloud DB (ini yang membuat status tampil di Admin dari mana saja)
         dbSekolah.statusSesi = {};
         dbSekolah.resetSessionTimestamp = Date.now();
+        dbSekolah.statusSesiRev = Date.now();
         simpanDatabaseKeStorage();
 
         // 3. Langsung push ke Cloud agar murid & Admin lain ikut ter-reset (forceStatusSesi = true)
@@ -3164,6 +3165,8 @@
             sesi.disqualified.push(noTarget);
           }
         }
+        // Revisi naik → HP murid menimpa lokal saat Muat Ulang (korban bebas, pelaku terkunci)
+        dbSekolah.statusSesiRev = res.statusSesiRev || Date.now();
         simpanDatabaseKeStorage();
 
         tutupModalAlihkanNilai();

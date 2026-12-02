@@ -241,10 +241,15 @@ function handleAdminAuthAction_(data) {
     }
 
     dbToSave.cloudUpdatedAt = new Date().toISOString();
+    // Saat Reset / force status, naikkan revisi agar HP murid menimpa lokal
+    if (forceReplaceStatus) {
+      dbToSave.statusSesiRev = Date.now();
+    }
     simpanCloudDatabase_(props, dbToSave);
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
       cloudUpdatedAt: dbToSave.cloudUpdatedAt,
+      statusSesiRev: dbToSave.statusSesiRev || 0,
       message: "Database sekolah berhasil disinkronkan ke Cloud!"
     })).setMimeType(ContentService.MimeType.JSON);
   }
@@ -463,13 +468,16 @@ function handleAdminAuthAction_(data) {
         }
       }
       cloudDbAlih.cloudUpdatedAt = new Date().toISOString();
+      // Naikkan revisi agar HP murid TIMPA lokal (Alihkan harus membebaskan korban)
+      cloudDbAlih.statusSesiRev = Date.now();
       simpanCloudDatabase_(props, cloudDbAlih);
 
       return ContentService.createTextOutput(JSON.stringify({
         status: "success",
         message: "Nilai berhasil dialihkan dari " + noSumber + " ke " + noTarget + " di sheet '" + namaSheet + "'.",
         row: foundRow,
-        statusSesi: cloudDbAlih.statusSesi || {}
+        statusSesi: cloudDbAlih.statusSesi || {},
+        statusSesiRev: cloudDbAlih.statusSesiRev
       })).setMimeType(ContentService.MimeType.JSON);
 
     } catch (errAlih) {
@@ -714,7 +722,8 @@ function doGet(e) {
       daftarUjian: safeDaftarUjian,
       // Sertakan statusSesi agar Alihkan / Reset Admin langsung berlaku di HP murid
       // setelah mereka menekan "Muat Ulang"
-      statusSesi: db.statusSesi || {}
+      statusSesi: db.statusSesi || {},
+      statusSesiRev: db.statusSesiRev || 0
     };
 
     return ContentService.createTextOutput(JSON.stringify({

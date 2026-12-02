@@ -693,8 +693,12 @@
     function sinkronkanStatusSesiLokalDariCloud(db) {
       try {
         const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
-        // Sinkron semua ujian yang ada di statusSesi (bukan hanya yang ada di daftarUjian)
-        // agar Alihkan tetap berlaku meski daftar ujian difilter
+        const cloudRev = Number(db.statusSesiRev || 0);
+        const localRev = Number(localStorage.getItem("cbt_status_sesi_rev") || 0);
+        // Jika Admin melakukan Alihkan/Reset, statusSesiRev naik → TIMPA lokal dari Cloud
+        // Jika hanya data biasa / submit belum lengkap di Cloud → GABUNGKAN (union), jangan hapus lokal
+        const forceReplace = cloudRev > localRev;
+
         const semuaId = new Set([
           ...Object.keys(statusSesi || {}),
           ...((db && db.daftarUjian) ? db.daftarUjian.map(u => u && u.id).filter(Boolean) : [])
@@ -703,12 +707,25 @@
         semuaId.forEach(uid => {
           if (!uid) return;
           const sesi = statusSesi[uid] || { submitted: [], disqualified: [] };
-          // Normalisasi ke UPPERCASE agar perbandingan konsisten
-          const submitted = (Array.isArray(sesi.submitted) ? sesi.submitted : []).map(n => String(n).toUpperCase());
-          const disqualified = (Array.isArray(sesi.disqualified) ? sesi.disqualified : []).map(n => String(n).toUpperCase());
-          localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(submitted));
-          localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(disqualified));
+          const cloudSub = (Array.isArray(sesi.submitted) ? sesi.submitted : []).map(n => String(n).toUpperCase());
+          const cloudDisq = (Array.isArray(sesi.disqualified) ? sesi.disqualified : []).map(n => String(n).toUpperCase());
+
+          if (forceReplace) {
+            localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(cloudSub));
+            localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(cloudDisq));
+          } else {
+            const localSub = JSON.parse(localStorage.getItem(`cbt_submitted_${uid}`) || "[]").map(n => String(n).toUpperCase());
+            const localDisq = JSON.parse(localStorage.getItem(`cbt_disqualified_${uid}`) || "[]").map(n => String(n).toUpperCase());
+            const mergedSub = Array.from(new Set([...localSub, ...cloudSub]));
+            const mergedDisq = Array.from(new Set([...localDisq, ...cloudDisq]));
+            localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(mergedSub));
+            localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(mergedDisq));
+          }
         });
+
+        if (forceReplace) {
+          localStorage.setItem("cbt_status_sesi_rev", String(cloudRev));
+        }
       } catch (e) {
         console.warn("Gagal sinkron statusSesi lokal:", e);
       }
@@ -1419,11 +1436,12 @@
         } catch (e) {}
       }
 
-      // === CEK STATUS PENGERJAAN (Cloud dulu, lalu localStorage) — case-insensitive ===
+      // === CEK STATUS PENGERJAAN (UNION Cloud ∪ localStorage) ===
+      // Jika SALAH SATU bilang sudah selesai/diskualifikasi → blokir.
+      // Mencegah mengerjakan ulang meski Cloud belum sempat ter-update.
       const noUpper = String(noPeserta).toUpperCase();
       const ujianIdCek = paketSoalAktif.id;
 
-      // Ambil daftar dari Cloud (sumber kebenaran setelah Alihkan/Reset)
       let cloudSubmitted = [];
       let cloudDisqualified = [];
       if (dbSekolah && dbSekolah.statusSesi && dbSekolah.statusSesi[ujianIdCek]) {
@@ -1432,17 +1450,13 @@
         cloudDisqualified = (Array.isArray(sesiCloud.disqualified) ? sesiCloud.disqualified : []).map(n => String(n).toUpperCase());
       }
 
-      // Ambil daftar dari localStorage
       const keyDisqualified = `cbt_disqualified_${ujianIdCek}`;
       const keySubmitted = `cbt_submitted_${ujianIdCek}`;
       let localDisq = JSON.parse(localStorage.getItem(keyDisqualified) || "[]").map(n => String(n).toUpperCase());
       let localSub = JSON.parse(localStorage.getItem(keySubmitted) || "[]").map(n => String(n).toUpperCase());
 
-      // Gabungkan: jika Cloud punya data statusSesi untuk ujian ini, UTAMAKAN Cloud
-      // (agar Alihkan langsung berlaku). Jika Cloud kosong, pakai local.
-      const punyaDataCloud = !!(dbSekolah && dbSekolah.statusSesi && dbSekolah.statusSesi[ujianIdCek]);
-      const disqualifiedList = punyaDataCloud ? cloudDisqualified : localDisq;
-      const submittedPesertas = punyaDataCloud ? cloudSubmitted : localSub;
+      const disqualifiedList = Array.from(new Set([...cloudDisqualified, ...localDisq]));
+      const submittedPesertas = Array.from(new Set([...cloudSubmitted, ...localSub]));
 
       // 1. Cek diskualifikasi
       if (disqualifiedList.includes(noUpper)) {
@@ -1455,7 +1469,6 @@
       const keyPelanggaran = `cbt_pelanggaran_${noPeserta}_${ujianIdCek}`;
       const riwayatPelanggaran = parseInt(localStorage.getItem(keyPelanggaran) || "0");
       if (riwayatPelanggaran >= MAX_PELANGGARAN) {
-        // Catat ke local juga
         if (!localDisq.includes(noUpper)) {
           localDisq.push(noUpper);
           localStorage.setItem(keyDisqualified, JSON.stringify(localDisq));
@@ -1465,7 +1478,7 @@
         return;
       }
 
-      // 3. Cek sudah pernah submit
+      // 3. Cek sudah pernah submit (Cloud ATAU perangkat ini)
       if (submittedPesertas.includes(noUpper)) {
         errDiv.innerHTML = `<i class="fa-solid fa-circle-check text-blue-600"></i> <b>UJIAN TELAH SELESAI</b><br>Nomor Peserta <b>${noPeserta}</b> sudah tercatat pernah mengumpulkan ujian ini. Tidak dapat mengerjakan ulang!`;
         errDiv.classList.remove("hidden");
