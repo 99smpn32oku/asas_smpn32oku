@@ -595,7 +595,7 @@
     <span id="teksToast">Daftar ujian berhasil diperbarui!</span>
   </div>
 
-  <!-- SCRIPT LOGIKA UTAMA CBT (IKATAN PERANGKAT LINTAS BROWSER & CLOUD SYNC) -->
+  <!-- SCRIPT LOGIKA UTAMA CBT (IKATAN PERANGKAT LINTAS BROWSER & ANTI-SABOTASE PASCA-ALIHKAN) -->
   <script>
     // State Database & Sesi
     let dbSekolah = {
@@ -658,6 +658,7 @@
           Intl.DateTimeFormat().resolvedOptions().timeZone || ""
         ];
 
+        // Sidik jari GPU WebGL + daftar ekstensi
         try {
           const canvas = document.createElement("canvas");
           const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
@@ -667,8 +668,27 @@
               komponen.push(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) || "");
               komponen.push(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || "");
             }
+            const exts = gl.getSupportedExtensions() || [];
+            komponen.push(exts.join(","));
           }
         } catch (eGl) {}
+
+        // Sidik jari Canvas 2D untuk membedakan perangkat dengan spesifikasi serupa
+        try {
+          const c2d = document.createElement("canvas");
+          c2d.width = 240;
+          c2d.height = 40;
+          const ctx = c2d.getContext("2d");
+          if (ctx) {
+            ctx.textBaseline = "top";
+            ctx.font = "14px 'Arial'";
+            ctx.fillStyle = "#f60";
+            ctx.fillRect(10, 5, 62, 20);
+            ctx.fillStyle = "#069";
+            ctx.fillText("CBT-SMP-FP-2026!", 4, 10);
+            komponen.push(c2d.toDataURL().slice(-80));
+          }
+        } catch (eC2d) {}
 
         const raw = komponen.join("|");
         if (window.crypto && window.crypto.subtle) {
@@ -740,7 +760,7 @@
       return "";
     }
 
-    // Sinkronkan statusSesi dari Cloud ke localStorage TANPA menghapus kunci perangkat siswa yang aktif
+    // Sinkronkan statusSesi dari Cloud ke localStorage & alihkan ikatan perangkat jika terjadi Alihkan
     function sinkronkanStatusSesiLokalDariCloud(db) {
       try {
         const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
@@ -748,6 +768,7 @@
         const localRev = Number(localStorage.getItem("cbt_status_sesi_rev") || 0);
         const forceReplace = cloudRev > localRev;
         const freedNo = String(db.lastFreedPeserta || "").trim().toUpperCase();
+        const lastTransfer = db.lastTransfer || null;
 
         const semuaId = new Set([
           ...Object.keys(statusSesi || {}),
@@ -779,13 +800,24 @@
               }
             });
 
-            // Hanya buka kunci perangkat jika perangkat ini memang terkunci oleh nomor peserta yang dibebaskan Admin (Alihkan/Reset)
             const devStr = localStorage.getItem(`cbt_device_lock_${uid}`);
             if (devStr) {
               try {
                 const dev = JSON.parse(devStr);
                 const devNo = String(dev.noPeserta || "").toUpperCase();
-                if (devNo && (freedNo === "*" || devNo === freedNo) && !cloudSub.includes(devNo) && !cloudDisq.includes(devNo)) {
+                const transferFrom = lastTransfer ? String(lastTransfer.from || "").toUpperCase() : "";
+                const transferTo = lastTransfer ? String(lastTransfer.to || "").toUpperCase() : "";
+
+                if (devNo && transferFrom && devNo === transferFrom && transferTo) {
+                  // Perangkat ini adalah HP pelaku yang memakai nomor korban -> alihkan kunci perangkat ke nomor pelaku!
+                  localStorage.setItem(`cbt_device_lock_${uid}`, JSON.stringify({
+                    noPeserta: transferTo,
+                    nama: lastTransfer.namaTo || transferTo,
+                    status: "submitted",
+                    transferredFrom: transferFrom,
+                    waktu: new Date().toISOString()
+                  }));
+                } else if (devNo && freedNo === "*" && !cloudSub.includes(devNo) && !cloudDisq.includes(devNo)) {
                   localStorage.removeItem(`cbt_device_lock_${uid}`);
                 }
               } catch (e) {}
@@ -1236,7 +1268,7 @@
             <span>PERANGKAT SUDAH TERIKAT DENGAN PESERTA LAIN!</span>
           </div>
           <p class="text-[11px] text-red-800 leading-relaxed">
-            Perangkat ini sebelumnya sudah digunakan untuk mengikuti ujian <b>${paketSoalAktif.mapel}</b> atas nama <b>${namaTerkunci} (${noTerkunci})</b>.
+            Perangkat ini sudah terikat pada ujian <b>${paketSoalAktif.mapel}</b> atas nama <b>${namaTerkunci} (${noTerkunci})</b>.
           </p>
           <p class="text-[10px] text-slate-600 leading-tight">
             Satu HP hanya diizinkan untuk satu peserta per mata pelajaran (berlaku di semua browser/tab samaran) guna mencegah perjokian atau sabotase.
@@ -1299,7 +1331,6 @@
         localStorage.setItem(`cbt_proctor_override_${uidBuka}`, "1");
         infoKunciPerangkatServer = null;
 
-        // Hapus juga ikatan perangkat fisik di server agar browser ini diizinkan
         const scriptUrl = ambilUrlServerCloud();
         if (scriptUrl) {
           try {
@@ -1528,7 +1559,7 @@
         return;
       }
 
-      // === CEK REAL-TIME KE SERVER (VALIDASI LINTAS PERANGKAT & LINTAS BROWSER) ===
+      // === CEK REAL-TIME KE SERVER (VALIDASI LINTAS PERANGKAT, LINTAS BROWSER, & PASCA-ALIHKAN) ===
       const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
         const htmlTombolAsli = btnLanjut ? btnLanjut.innerHTML : "";
@@ -1560,6 +1591,12 @@
               noPeserta: hasilCek.lockedNo || "-",
               nama: hasilCek.lockedNama || "Peserta Lain"
             };
+            localStorage.setItem(keyDevice, JSON.stringify({
+              noPeserta: infoKunciPerangkatServer.noPeserta,
+              nama: infoKunciPerangkatServer.nama,
+              status: "locked_server",
+              waktu: new Date().toISOString()
+            }));
             errDiv.innerHTML = renderPesanPerangkatTerkunci(
               ujianIdCek,
               infoKunciPerangkatServer.nama,
@@ -1634,7 +1671,6 @@
       const btnMulai = document.getElementById("btnMulaiUjian");
       const htmlMulaiAsli = btnMulai ? btnMulai.innerHTML : "";
 
-      // Klaim dan kunci sesi + perangkat fisik secara atomik di server sebelum soal dibuka
       const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
         if (btnMulai) {
@@ -2345,6 +2381,9 @@
         jawabanEsaiGabungan = daftarJawabanEsai.map((e, idx) => `[Esai ${idx + 1}]\n${e.jawaban}`).join("\n\n");
       }
 
+      const deviceIdSubmit = ambilDeviceIdLokal();
+      const hwIdSubmit = await buatFingerprintPerangkat();
+
       const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
       const payload = {
         mapel: mapelLengkap,
@@ -2354,6 +2393,8 @@
         nisn: identitasMurid.noPeserta,
         kelas: identitasMurid.kelas,
         token: identitasMurid.token,
+        device_id: deviceIdSubmit,
+        hw_id: hwIdSubmit,
         nilai_pg: nilaiObjektifSkala100,
         benar_pg: Math.round(totalPoinDiperoleh * 10) / 10,
         total_soal_pg: totalBobotObjektif,
@@ -2399,7 +2440,7 @@
         const noMark = encodeURIComponent(noSubmitUpper);
         const disqMark = karenaCurang ? "1" : "0";
         const sep = scriptUrl.includes("?") ? "&" : "?";
-        const urlMark = `${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&mapel=${mapelMark}&no=${noMark}&disq=${disqMark}&_t=${Date.now()}`;
+        const urlMark = `${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&mapel=${mapelMark}&no=${noMark}&disq=${disqMark}&device_id=${encodeURIComponent(deviceIdSubmit)}&hw_id=${encodeURIComponent(hwIdSubmit)}&nama=${encodeURIComponent(identitasMurid.nama)}&_t=${Date.now()}`;
 
         const janjiMark = fetch(urlMark, {
           method: "GET",
