@@ -360,36 +360,54 @@ function handleAdminAuthAction_(data) {
     try {
       var ssAlih = SpreadsheetApp.getActiveSpreadsheet();
       var sheetAlih = ssAlih.getSheetByName(namaSheet);
-      if (!sheetAlih) {
-        return ContentService.createTextOutput(JSON.stringify({
-          status: "error",
-          message: "Sheet ujian '" + namaSheet + "' tidak ditemukan di Spreadsheet."
-        })).setMimeType(ContentService.MimeType.JSON);
-      }
-
-      var lastRowAlih = sheetAlih.getLastRow();
-      if (lastRowAlih < 2) {
-        return ContentService.createTextOutput(JSON.stringify({
-          status: "error",
-          message: "Belum ada data nilai di sheet '" + namaSheet + "'."
-        })).setMimeType(ContentService.MimeType.JSON);
-      }
-
-      // Kolom: A=Waktu, B=No.Peserta, C=Nama, D=Kelas, ...
-      var rangePeserta = sheetAlih.getRange(2, 2, lastRowAlih - 1, 1).getValues();
       var foundRow = -1;
-      for (var i = 0; i < rangePeserta.length; i++) {
-        var cellNo = String(rangePeserta[i][0] || "").replace(/^'/, "").trim().toUpperCase();
-        if (cellNo === noSumber) {
-          foundRow = i + 2; // +2 karena data mulai baris 2
-          break;
+      var rangePeserta = null;
+      var lastRowAlih = 0;
+
+      // Fungsi bantu: cari nomor di satu sheet
+      function cariBarisDiSheet_(sh, noCari) {
+        var lr = sh.getLastRow();
+        if (lr < 2) return -1;
+        var vals = sh.getRange(2, 2, lr - 1, 1).getValues();
+        for (var i = 0; i < vals.length; i++) {
+          var cellNo = String(vals[i][0] || "").replace(/^'/, "").trim().toUpperCase();
+          if (cellNo === noCari) return i + 2;
+        }
+        return -1;
+      }
+
+      // 1. Coba sheet dengan nama eksak
+      if (sheetAlih) {
+        foundRow = cariBarisDiSheet_(sheetAlih, noSumber);
+        if (foundRow !== -1) {
+          lastRowAlih = sheetAlih.getLastRow();
+          rangePeserta = sheetAlih.getRange(2, 2, lastRowAlih - 1, 1).getValues();
         }
       }
 
+      // 2. Jika tidak ketemu, cari di SEMUA sheet (kecuali sistem)
       if (foundRow === -1) {
+        var allSh = ssAlih.getSheets();
+        for (var si = 0; si < allSh.length; si++) {
+          var shTry = allSh[si];
+          var nm = shTry.getName();
+          if (nm === "__CBT_CLOUD_DB__" || nm.indexOf("_") === 0) continue;
+          var rowTry = cariBarisDiSheet_(shTry, noSumber);
+          if (rowTry !== -1) {
+            sheetAlih = shTry;
+            foundRow = rowTry;
+            lastRowAlih = sheetAlih.getLastRow();
+            rangePeserta = sheetAlih.getRange(2, 2, lastRowAlih - 1, 1).getValues();
+            namaSheet = nm; // update nama sheet yang benar
+            break;
+          }
+        }
+      }
+
+      if (!sheetAlih || foundRow === -1) {
         return ContentService.createTextOutput(JSON.stringify({
           status: "error",
-          message: "Nomor peserta sumber (" + noSumber + ") tidak ditemukan di sheet nilai '" + namaSheet + "'."
+          message: "Nomor peserta sumber (" + noSumber + ") tidak ditemukan di sheet mana pun. Pastikan murid sudah mengumpulkan dan nilai sudah masuk Spreadsheet."
         })).setMimeType(ContentService.MimeType.JSON);
       }
 
@@ -399,7 +417,7 @@ function handleAdminAuthAction_(data) {
         if (cellNoT === noTarget) {
           return ContentService.createTextOutput(JSON.stringify({
             status: "error",
-            message: "Nomor target (" + noTarget + ") sudah memiliki baris nilai di sheet ini. Batalkan atau hapus dulu baris tersebut."
+            message: "Nomor target (" + noTarget + ") sudah memiliki baris nilai di sheet '" + namaSheet + "'. Batalkan atau hapus dulu baris tersebut."
           })).setMimeType(ContentService.MimeType.JSON);
         }
       }
@@ -590,7 +608,7 @@ function doPost(e) {
     // ============================================================
     try {
       var ujianId = String(data.ujian_id || "").trim();
-      var noPesertaSubmit = String(data.no_peserta || data.nisn || "").trim();
+      var noPesertaSubmit = String(data.no_peserta || data.nisn || "").trim().toUpperCase();
       if (ujianId && noPesertaSubmit) {
         var props = PropertiesService.getScriptProperties();
         var cloudDb = bacaCloudDatabase_(props);
@@ -603,15 +621,17 @@ function doPost(e) {
         if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
         if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
 
-        // Tandai sebagai submitted
-        if (sesi.submitted.indexOf(noPesertaSubmit) === -1) {
+        // Tandai sebagai submitted (UPPERCASE agar konsisten)
+        var sudahAda = sesi.submitted.some(function(n) { return String(n).toUpperCase() === noPesertaSubmit; });
+        if (!sudahAda) {
           sesi.submitted.push(noPesertaSubmit);
         }
 
         // Jika diskualifikasi / auto-submit karena curang, catat juga
         var statusKecurangan = String(data.status_kecurangan || "");
         if (statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1) {
-          if (sesi.disqualified.indexOf(noPesertaSubmit) === -1) {
+          var sudahDisq = sesi.disqualified.some(function(n) { return String(n).toUpperCase() === noPesertaSubmit; });
+          if (!sudahDisq) {
             sesi.disqualified.push(noPesertaSubmit);
           }
         }

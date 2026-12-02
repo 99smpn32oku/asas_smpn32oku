@@ -693,17 +693,21 @@
     function sinkronkanStatusSesiLokalDariCloud(db) {
       try {
         const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
-        const daftarUjian = (db && db.daftarUjian) ? db.daftarUjian : [];
+        // Sinkron semua ujian yang ada di statusSesi (bukan hanya yang ada di daftarUjian)
+        // agar Alihkan tetap berlaku meski daftar ujian difilter
+        const semuaId = new Set([
+          ...Object.keys(statusSesi || {}),
+          ...((db && db.daftarUjian) ? db.daftarUjian.map(u => u && u.id).filter(Boolean) : [])
+        ]);
 
-        daftarUjian.forEach(u => {
-          if (!u || !u.id) return;
-          const sesi = statusSesi[u.id] || { submitted: [], disqualified: [] };
-          const submitted = Array.isArray(sesi.submitted) ? sesi.submitted : [];
-          const disqualified = Array.isArray(sesi.disqualified) ? sesi.disqualified : [];
-
-          // Timpa localStorage agar sesuai dengan Cloud
-          localStorage.setItem(`cbt_submitted_${u.id}`, JSON.stringify(submitted));
-          localStorage.setItem(`cbt_disqualified_${u.id}`, JSON.stringify(disqualified));
+        semuaId.forEach(uid => {
+          if (!uid) return;
+          const sesi = statusSesi[uid] || { submitted: [], disqualified: [] };
+          // Normalisasi ke UPPERCASE agar perbandingan konsisten
+          const submitted = (Array.isArray(sesi.submitted) ? sesi.submitted : []).map(n => String(n).toUpperCase());
+          const disqualified = (Array.isArray(sesi.disqualified) ? sesi.disqualified : []).map(n => String(n).toUpperCase());
+          localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(submitted));
+          localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(disqualified));
         });
       } catch (e) {
         console.warn("Gagal sinkron statusSesi lokal:", e);
@@ -1415,32 +1419,54 @@
         } catch (e) {}
       }
 
-      // 1. Cek apakah No. Peserta pernah DIDISKUALIFIKASI karena pelanggaran anti-curang
-      const keyDisqualified = `cbt_disqualified_${paketSoalAktif.id}`;
-      const disqualifiedList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
-      if (disqualifiedList.includes(noPeserta)) {
+      // === CEK STATUS PENGERJAAN (Cloud dulu, lalu localStorage) — case-insensitive ===
+      const noUpper = String(noPeserta).toUpperCase();
+      const ujianIdCek = paketSoalAktif.id;
+
+      // Ambil daftar dari Cloud (sumber kebenaran setelah Alihkan/Reset)
+      let cloudSubmitted = [];
+      let cloudDisqualified = [];
+      if (dbSekolah && dbSekolah.statusSesi && dbSekolah.statusSesi[ujianIdCek]) {
+        const sesiCloud = dbSekolah.statusSesi[ujianIdCek];
+        cloudSubmitted = (Array.isArray(sesiCloud.submitted) ? sesiCloud.submitted : []).map(n => String(n).toUpperCase());
+        cloudDisqualified = (Array.isArray(sesiCloud.disqualified) ? sesiCloud.disqualified : []).map(n => String(n).toUpperCase());
+      }
+
+      // Ambil daftar dari localStorage
+      const keyDisqualified = `cbt_disqualified_${ujianIdCek}`;
+      const keySubmitted = `cbt_submitted_${ujianIdCek}`;
+      let localDisq = JSON.parse(localStorage.getItem(keyDisqualified) || "[]").map(n => String(n).toUpperCase());
+      let localSub = JSON.parse(localStorage.getItem(keySubmitted) || "[]").map(n => String(n).toUpperCase());
+
+      // Gabungkan: jika Cloud punya data statusSesi untuk ujian ini, UTAMAKAN Cloud
+      // (agar Alihkan langsung berlaku). Jika Cloud kosong, pakai local.
+      const punyaDataCloud = !!(dbSekolah && dbSekolah.statusSesi && dbSekolah.statusSesi[ujianIdCek]);
+      const disqualifiedList = punyaDataCloud ? cloudDisqualified : localDisq;
+      const submittedPesertas = punyaDataCloud ? cloudSubmitted : localSub;
+
+      // 1. Cek diskualifikasi
+      if (disqualifiedList.includes(noUpper)) {
         errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah <b>DIDISKUALIFIKASI & DIKUNCI PERMANEN</b> karena terdeteksi keluar dari aplikasi ujian lebih dari 3 kali. Anda tidak dapat lagi mengikuti ujian ini. Silakan lapor ke pengawas/guru.`;
         errDiv.classList.remove("hidden");
         return;
       }
 
-      // 2. Cek apakah ada riwayat pelanggaran >= 3 pada perangkat
-      const keyPelanggaran = `cbt_pelanggaran_${noPeserta}_${paketSoalAktif.id}`;
+      // 2. Cek riwayat pelanggaran lokal di perangkat ini
+      const keyPelanggaran = `cbt_pelanggaran_${noPeserta}_${ujianIdCek}`;
       const riwayatPelanggaran = parseInt(localStorage.getItem(keyPelanggaran) || "0");
       if (riwayatPelanggaran >= MAX_PELANGGARAN) {
-        if (!disqualifiedList.includes(noPeserta)) {
-          disqualifiedList.push(noPeserta);
-          localStorage.setItem(keyDisqualified, JSON.stringify(disqualifiedList));
+        // Catat ke local juga
+        if (!localDisq.includes(noUpper)) {
+          localDisq.push(noUpper);
+          localStorage.setItem(keyDisqualified, JSON.stringify(localDisq));
         }
         errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah didiskualifikasi karena akumulasi pelanggaran anti-curang (${riwayatPelanggaran}x). Anda tidak diperkenankan masuk kembali.`;
         errDiv.classList.remove("hidden");
         return;
       }
 
-      // 3. Cek apakah No. Peserta sudah pernah submit untuk ujian spesifik ini
-      const keySubmitted = `cbt_submitted_${paketSoalAktif.id}`;
-      const submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
-      if (submittedPesertas.includes(noPeserta)) {
+      // 3. Cek sudah pernah submit
+      if (submittedPesertas.includes(noUpper)) {
         errDiv.innerHTML = `<i class="fa-solid fa-circle-check text-blue-600"></i> <b>UJIAN TELAH SELESAI</b><br>Nomor Peserta <b>${noPeserta}</b> sudah tercatat pernah mengumpulkan ujian ini. Tidak dapat mengerjakan ulang!`;
         errDiv.classList.remove("hidden");
         return;
@@ -2212,13 +2238,34 @@
         waktu_submit: new Date().toISOString()
       };
 
-      // Tandai nomor peserta sudah selesai ujian ini
+      // Tandai nomor peserta sudah selesai ujian ini (UPPERCASE)
+      const noSubmitUpper = String(identitasMurid.noPeserta).toUpperCase();
       const keySubmitted = `cbt_submitted_${paketSoalAktif.id}`;
-      const submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
-      if (!submittedPesertas.includes(identitasMurid.noPeserta)) {
-        submittedPesertas.push(identitasMurid.noPeserta);
+      let submittedPesertas = JSON.parse(localStorage.getItem(keySubmitted) || "[]").map(n => String(n).toUpperCase());
+      if (!submittedPesertas.includes(noSubmitUpper)) {
+        submittedPesertas.push(noSubmitUpper);
         localStorage.setItem(keySubmitted, JSON.stringify(submittedPesertas));
       }
+      // Update juga statusSesi di memori agar pengecekan Cloud-first langsung konsisten
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      if (!dbSekolah.statusSesi[paketSoalAktif.id]) {
+        dbSekolah.statusSesi[paketSoalAktif.id] = { submitted: [], disqualified: [] };
+      }
+      const sesiLokal = dbSekolah.statusSesi[paketSoalAktif.id];
+      if (!Array.isArray(sesiLokal.submitted)) sesiLokal.submitted = [];
+      if (!sesiLokal.submitted.map(n => String(n).toUpperCase()).includes(noSubmitUpper)) {
+        sesiLokal.submitted.push(noSubmitUpper);
+      }
+      if (karenaCurang) {
+        if (!Array.isArray(sesiLokal.disqualified)) sesiLokal.disqualified = [];
+        if (!sesiLokal.disqualified.map(n => String(n).toUpperCase()).includes(noSubmitUpper)) {
+          sesiLokal.disqualified.push(noSubmitUpper);
+        }
+        localStorage.setItem(`cbt_disqualified_${paketSoalAktif.id}`, JSON.stringify(sesiLokal.disqualified));
+      }
+      try {
+        localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
+      } catch (e) {}
 
       // Kirim data ke Webhook Google Apps Script
       const scriptUrl = dbSekolah.googleScriptUrl || localStorage.getItem("cbt_google_script_url");
