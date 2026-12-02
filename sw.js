@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cbt-smp-v11';
+const CACHE_NAME = 'cbt-smp-v12';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
