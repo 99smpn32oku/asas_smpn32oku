@@ -1648,7 +1648,10 @@
         const tr = document.createElement("tr");
         tr.className = "hover:bg-slate-50 transition border-b border-slate-100";
 
-        const jumlahSoal = (ujian.daftarSoal || []).length + (ujian.soalEsai && ujian.soalEsai.teks ? 1 : 0);
+        const jumlahEsai = Array.isArray(ujian.daftarEsai)
+          ? ujian.daftarEsai.filter(e => e && ((e.teks && e.teks.trim()) || e.gambar)).length
+          : (ujian.soalEsai && (ujian.soalEsai.teks || ujian.soalEsai.gambar) ? 1 : 0);
+        const jumlahSoal = (ujian.daftarSoal || []).length + jumlahEsai;
         const isBuka = (ujian.statusBuka === true);
         const tampilNilai = (ujian.tampilkanNilai !== false) && (dbSekolah.tampilkanNilaiSiswa !== false);
         const tampilBobot = (ujian.tampilkanBobot !== false) && (dbSekolah.tampilkanBobotSoal !== false);
@@ -1825,6 +1828,7 @@
         tampilkanNilai,
         tampilkanBobot,
         daftarSoal: [],
+        daftarEsai: [],
         soalEsai: { teks: "", gambar: "", rubrik: "" }
       };
 
