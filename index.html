@@ -2284,14 +2284,36 @@
       const scriptUrl = dbSekolah.googleScriptUrl || localStorage.getItem("cbt_google_script_url");
       if (scriptUrl) {
         try {
+          // Kirim nilai (text/plain lebih andal ke Google Apps Script dari browser)
           await fetch(scriptUrl, {
             method: "POST",
-            mode: "no-cors",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
             body: JSON.stringify(payload)
           });
         } catch (e) {
-          console.error("Gagal kirim online", e);
+          console.error("Gagal kirim nilai online", e);
+          try {
+            await fetch(scriptUrl, {
+              method: "POST",
+              mode: "no-cors",
+              headers: { "Content-Type": "text/plain;charset=utf-8" },
+              body: JSON.stringify(payload)
+            });
+          } catch (e2) {}
+        }
+
+        // Cadangan: tulis status submitted/disqualified ke Cloud (agar perangkat lain ikut terkunci)
+        try {
+          const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
+          const noMark = encodeURIComponent(noSubmitUpper);
+          const disqMark = karenaCurang ? "1" : "0";
+          const sep = scriptUrl.includes("?") ? "&" : "?";
+          await fetch(`${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&no=${noMark}&disq=${disqMark}&_t=${Date.now()}`, {
+            method: "GET",
+            cache: "no-store"
+          });
+        } catch (eMark) {
+          console.warn("Gagal mark_status cloud:", eMark);
         }
       }
 

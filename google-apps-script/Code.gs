@@ -678,6 +678,55 @@ function doPost(e) {
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : "";
 
+
+  // Tandai submitted/disqualified dari HP murid (GET, andal lintas perangkat)
+  if (action === "mark_status") {
+    var propsM = PropertiesService.getScriptProperties();
+    var ujianIdM = String((e.parameter.ujian_id || "")).trim();
+    var noM = String((e.parameter.no || "")).trim().toUpperCase();
+    var disqM = String((e.parameter.disq || "0")) === "1";
+    if (!ujianIdM || !noM) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: "ujian_id dan no wajib"
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+    try {
+      var lockM = LockService.getScriptLock();
+      lockM.tryLock(15000);
+      try {
+        var dbM = bacaCloudDatabase_(propsM);
+        if (!dbM) dbM = {};
+        if (!dbM.statusSesi) dbM.statusSesi = {};
+        if (!dbM.statusSesi[ujianIdM]) {
+          dbM.statusSesi[ujianIdM] = { submitted: [], disqualified: [] };
+        }
+        var sesiM = dbM.statusSesi[ujianIdM];
+        if (!Array.isArray(sesiM.submitted)) sesiM.submitted = [];
+        if (!Array.isArray(sesiM.disqualified)) sesiM.disqualified = [];
+        var adaSub = sesiM.submitted.some(function(n) { return String(n).toUpperCase() === noM; });
+        if (!adaSub) sesiM.submitted.push(noM);
+        if (disqM) {
+          var adaDisq = sesiM.disqualified.some(function(n) { return String(n).toUpperCase() === noM; });
+          if (!adaDisq) sesiM.disqualified.push(noM);
+        }
+        dbM.cloudUpdatedAt = new Date().toISOString();
+        simpanCloudDatabase_(propsM, dbM);
+      } finally {
+        lockM.releaseLock();
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        message: "Status dicatat"
+      })).setMimeType(ContentService.MimeType.JSON);
+    } catch (errM) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: String(errM)
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
+
   if (action === "get_public_db") {
     var props = PropertiesService.getScriptProperties();
     var db = bacaCloudDatabase_(props);
@@ -720,8 +769,6 @@ function doGet(e) {
       cloudUpdatedAt: db.cloudUpdatedAt || "",
       daftarSiswa: db.daftarSiswa || [],
       daftarUjian: safeDaftarUjian,
-      // Sertakan statusSesi agar Alihkan / Reset Admin langsung berlaku di HP murid
-      // setelah mereka menekan "Muat Ulang"
       statusSesi: db.statusSesi || {},
       statusSesiRev: db.statusSesiRev || 0
     };
