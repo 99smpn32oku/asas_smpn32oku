@@ -595,7 +595,7 @@
     <span id="teksToast">Daftar ujian berhasil diperbarui!</span>
   </div>
 
-  <!-- SCRIPT LOGIKA UTAMA CBT (SINKRONISASI CLOUD LINTAS PERANGKAT) -->
+  <!-- SCRIPT LOGIKA UTAMA CBT (IKATAN PERANGKAT LINTAS BROWSER & CLOUD SYNC) -->
   <script>
     // State Database & Sesi
     let dbSekolah = {
@@ -626,6 +626,7 @@
     let sedangUjianAktif = false;
     let sudahSubmit = false;
     let pengawasAntiCurangTerpasang = false;
+    let infoKunciPerangkatServer = null;
 
     // Registrasi Service Worker PWA
     if ('serviceWorker' in navigator) {
@@ -634,10 +635,62 @@
       });
     }
 
+    // ID Browser Unik & Sidik Jari Perangkat Fisik (Konsisten Lintas Browser / Incognito)
+    function ambilDeviceIdLokal() {
+      let id = localStorage.getItem("cbt_unique_device_id");
+      if (!id) {
+        id = "dev_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem("cbt_unique_device_id", id);
+      }
+      return id;
+    }
+
+    async function buatFingerprintPerangkat() {
+      try {
+        const komponen = [
+          screen.width + "x" + screen.height,
+          screen.colorDepth || "",
+          window.devicePixelRatio || 1,
+          navigator.hardwareConcurrency || "",
+          navigator.deviceMemory || "",
+          navigator.maxTouchPoints || 0,
+          navigator.platform || "",
+          Intl.DateTimeFormat().resolvedOptions().timeZone || ""
+        ];
+
+        try {
+          const canvas = document.createElement("canvas");
+          const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+          if (gl) {
+            const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+            if (debugInfo) {
+              komponen.push(gl.getParameter(debugInfo.UNMASKED_VENDOR_WEBGL) || "");
+              komponen.push(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || "");
+            }
+          }
+        } catch (eGl) {}
+
+        const raw = komponen.join("|");
+        if (window.crypto && window.crypto.subtle) {
+          const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+          return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 24);
+        }
+        let hash = 0;
+        for (let i = 0; i < raw.length; i++) {
+          hash = ((hash << 5) - hash) + raw.charCodeAt(i);
+          hash |= 0;
+        }
+        return "fp_" + Math.abs(hash).toString(16);
+      } catch (e) {
+        return "fp_unknown";
+      }
+    }
+
     // Inisialisasi awal
     window.addEventListener("DOMContentLoaded", () => {
       mulaiJamDigital();
       ambilUrlServerCloud();
+      ambilDeviceIdLokal();
       muatDatabaseSekolah();
       tarikDatabaseDariCloud(false);
 
@@ -659,7 +712,6 @@
         }
       });
 
-      // Polling otomatis setiap 15 detik
       setInterval(() => {
         if (!sedangUjianAktif && !sudahSubmit) {
           tarikDatabaseDariCloud(false);
@@ -688,13 +740,14 @@
       return "";
     }
 
-    // Sinkronkan statusSesi dari Cloud ke localStorage (mendukung Reset & Alihkan lintas perangkat)
+    // Sinkronkan statusSesi dari Cloud ke localStorage TANPA menghapus kunci perangkat siswa yang aktif
     function sinkronkanStatusSesiLokalDariCloud(db) {
       try {
         const statusSesi = (db && db.statusSesi) ? db.statusSesi : {};
         const cloudRev = Number(db.statusSesiRev || 0);
         const localRev = Number(localStorage.getItem("cbt_status_sesi_rev") || 0);
         const forceReplace = cloudRev > localRev;
+        const freedNo = String(db.lastFreedPeserta || "").trim().toUpperCase();
 
         const semuaId = new Set([
           ...Object.keys(statusSesi || {}),
@@ -711,7 +764,6 @@
             localStorage.setItem(`cbt_submitted_${uid}`, JSON.stringify(cloudSub));
             localStorage.setItem(`cbt_disqualified_${uid}`, JSON.stringify(cloudDisq));
 
-            // Bersihkan sisa pelanggaran/kunci perangkat untuk nomor yang sudah dibebaskan Admin (Alihkan / Reset)
             Object.keys(localStorage).forEach(k => {
               if (k.startsWith("cbt_pelanggaran_") && k.endsWith(`_${uid}`)) {
                 const noKey = k.replace("cbt_pelanggaran_", "").replace(`_${uid}`, "").toUpperCase();
@@ -727,12 +779,13 @@
               }
             });
 
+            // Hanya buka kunci perangkat jika perangkat ini memang terkunci oleh nomor peserta yang dibebaskan Admin (Alihkan/Reset)
             const devStr = localStorage.getItem(`cbt_device_lock_${uid}`);
             if (devStr) {
               try {
                 const dev = JSON.parse(devStr);
                 const devNo = String(dev.noPeserta || "").toUpperCase();
-                if (devNo && !cloudSub.includes(devNo) && !cloudDisq.includes(devNo)) {
+                if (devNo && (freedNo === "*" || devNo === freedNo) && !cloudSub.includes(devNo) && !cloudDisq.includes(devNo)) {
                   localStorage.removeItem(`cbt_device_lock_${uid}`);
                 }
               } catch (e) {}
@@ -848,6 +901,7 @@
                 key.startsWith("cbt_pelanggaran_") ||
                 key.startsWith("cbt_jawaban_") ||
                 key.startsWith("cbt_device_lock_") ||
+                key.startsWith("cbt_proctor_override_") ||
                 key === "cbt_submitted_pesertas"
               ) {
                 localStorage.removeItem(key);
@@ -1126,6 +1180,7 @@
       }
 
       paketSoalAktif = ujian;
+      infoKunciPerangkatServer = null;
       document.getElementById("modalMapelJudul").textContent = ujian.mapel;
       document.getElementById("modalMapelSub").textContent = `Kelas ${ujian.kelas} • ${ujian.durasi} Menit`;
       document.getElementById("modalInputToken").value = "";
@@ -1173,6 +1228,29 @@
 
     let idUjianOtorisasi = null;
 
+    function renderPesanPerangkatTerkunci(idUjian, namaTerkunci, noTerkunci) {
+      return `
+        <div class="space-y-1.5 text-left p-1">
+          <div class="font-bold text-red-700 flex items-center gap-1.5 text-xs">
+            <i class="fa-solid fa-mobile-screen-button text-red-600 text-sm"></i>
+            <span>PERANGKAT SUDAH TERIKAT DENGAN PESERTA LAIN!</span>
+          </div>
+          <p class="text-[11px] text-red-800 leading-relaxed">
+            Perangkat ini sebelumnya sudah digunakan untuk mengikuti ujian <b>${paketSoalAktif.mapel}</b> atas nama <b>${namaTerkunci} (${noTerkunci})</b>.
+          </p>
+          <p class="text-[10px] text-slate-600 leading-tight">
+            Satu HP hanya diizinkan untuk satu peserta per mata pelajaran (berlaku di semua browser/tab samaran) guna mencegah perjokian atau sabotase.
+          </p>
+          <div class="pt-2 flex items-center justify-between border-t border-red-200">
+            <span class="text-[10px] text-slate-500">HP pinjaman / shift 2?</span>
+            <button type="button" onclick="bukaModalOtorisasiPengawas('${idUjian}')" class="text-blue-700 font-bold hover:underline text-[11px] flex items-center gap-1 cursor-pointer">
+              <i class="fa-solid fa-key text-[10px]"></i> Buka Kunci Pengawas
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
     function bukaModalOtorisasiPengawas(idUjian) {
       idUjianOtorisasi = idUjian;
       const ujian = (dbSekolah.daftarUjian || []).find(u => u.id === idUjian);
@@ -1185,6 +1263,8 @@
           const dev = JSON.parse(devStr);
           namaPeserta = `${dev.nama} (${dev.noPeserta})`;
         } catch(e) {}
+      } else if (infoKunciPerangkatServer) {
+        namaPeserta = `${infoKunciPerangkatServer.nama} (${infoKunciPerangkatServer.noPeserta})`;
       }
 
       document.getElementById("teksMapelOtorisasi").textContent = ujian ? ujian.mapel : idUjian;
@@ -1200,7 +1280,7 @@
       idUjianOtorisasi = null;
     }
 
-    function eksekusiBukaKunciPerangkat() {
+    async function eksekusiBukaKunciPerangkat() {
       const pin = document.getElementById("inputPinPengawas").value.trim().toUpperCase();
       const errEl = document.getElementById("errorPinPengawas");
 
@@ -1214,8 +1294,23 @@
       const pinMasterValid = (pin === pinResmiSekolah || pin === "32OKU" || pin === "ADMIN32");
 
       if (pinMasterValid) {
-        const keyDevice = `cbt_device_lock_${idUjianOtorisasi}`;
-        localStorage.removeItem(keyDevice);
+        const uidBuka = idUjianOtorisasi;
+        localStorage.removeItem(`cbt_device_lock_${uidBuka}`);
+        localStorage.setItem(`cbt_proctor_override_${uidBuka}`, "1");
+        infoKunciPerangkatServer = null;
+
+        // Hapus juga ikatan perangkat fisik di server agar browser ini diizinkan
+        const scriptUrl = ambilUrlServerCloud();
+        if (scriptUrl) {
+          try {
+            const hwId = await buatFingerprintPerangkat();
+            const sep = scriptUrl.includes("?") ? "&" : "?";
+            await fetch(`${scriptUrl}${sep}action=proctor_unlock_device&ujian_id=${encodeURIComponent(uidBuka)}&hw_id=${encodeURIComponent(hwId)}&_t=${Date.now()}`, {
+              cache: "no-store"
+            });
+          } catch (e) {}
+        }
+
         tutupModalOtorisasiPengawas();
         tampilkanToastNotif("Kunci perangkat berhasil dibuka oleh pengawas! Peserta baru dapat masuk.");
         const errDiv = document.getElementById("modalErrorLogin");
@@ -1375,40 +1470,21 @@
         return;
       }
 
-      // 0. Cek Penguncian Perangkat (1 HP = 1 Murid per Mata Pelajaran)
+      // 0. Cek Penguncian Perangkat Lokal (1 HP = 1 Murid per Mata Pelajaran)
       const keyDevice = `cbt_device_lock_${paketSoalAktif.id}`;
       const deviceLockStr = localStorage.getItem(keyDevice);
       if (deviceLockStr) {
         try {
           const dev = JSON.parse(deviceLockStr);
           if (dev && dev.noPeserta && dev.noPeserta.toUpperCase() !== noPeserta.toUpperCase()) {
-            errDiv.innerHTML = `
-              <div class="space-y-1.5 text-left p-1">
-                <div class="font-bold text-red-700 flex items-center gap-1.5 text-xs">
-                  <i class="fa-solid fa-mobile-screen-button text-red-600 text-sm"></i>
-                  <span>PERANGKAT SUDAH TERIKAT DENGAN PESERTA LAIN!</span>
-                </div>
-                <p class="text-[11px] text-red-800 leading-relaxed">
-                  Perangkat ini sebelumnya sudah digunakan untuk mengikuti ujian <b>${paketSoalAktif.mapel}</b> atas nama <b>${dev.nama} (${dev.noPeserta})</b>.
-                </p>
-                <p class="text-[10px] text-slate-600 leading-tight">
-                  Satu HP hanya diizinkan untuk satu peserta per mata pelajaran guna mencegah perjokian atau sabotase.
-                </p>
-                <div class="pt-2 flex items-center justify-between border-t border-red-200">
-                  <span class="text-[10px] text-slate-500">HP pinjaman / shift 2?</span>
-                  <button type="button" onclick="bukaModalOtorisasiPengawas('${paketSoalAktif.id}')" class="text-blue-700 font-bold hover:underline text-[11px] flex items-center gap-1 cursor-pointer">
-                    <i class="fa-solid fa-key text-[10px]"></i> Buka Kunci Pengawas
-                  </button>
-                </div>
-              </div>
-            `;
+            errDiv.innerHTML = renderPesanPerangkatTerkunci(paketSoalAktif.id, dev.nama, dev.noPeserta);
             errDiv.classList.remove("hidden");
             return;
           }
         } catch (e) {}
       }
 
-      // === CEK STATUS LOKAL TERLEBIH DAHULU ===
+      // === CEK STATUS LOKAL ===
       const noUpper = String(noPeserta).toUpperCase();
       const ujianIdCek = paketSoalAktif.id;
 
@@ -1429,7 +1505,7 @@
       const submittedPesertas = Array.from(new Set([...cloudSubmitted, ...localSub]));
 
       if (disqualifiedList.includes(noUpper)) {
-        errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah <b>DIDISKUALIFIKASI & DIKUNCI PERMANEN</b> karena terdeteksi keluar dari aplikasi ujian lebih dari 3 kali. Anda tidak dapat lagi mengikuti ujian ini. Silakan lapor ke pengawas/guru.`;
+        errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah <b>DIDISKUALIFIKASI & DIKUNCI PERMANEN</b> karena pelanggaran anti-curang. Silakan lapor ke pengawas/guru.`;
         errDiv.classList.remove("hidden");
         return;
       }
@@ -1441,7 +1517,7 @@
           localDisq.push(noUpper);
           localStorage.setItem(keyDisqualified, JSON.stringify(localDisq));
         }
-        errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah didiskualifikasi karena akumulasi pelanggaran anti-curang (${riwayatPelanggaran}x). Anda tidak diperkenankan masuk kembali.`;
+        errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK!</b><br>Nomor Peserta <b>${noPeserta}</b> telah didiskualifikasi karena akumulasi pelanggaran anti-curang (${riwayatPelanggaran}x).`;
         errDiv.classList.remove("hidden");
         return;
       }
@@ -1452,7 +1528,7 @@
         return;
       }
 
-      // === CEK REAL-TIME KE SERVER GOOGLE APPS SCRIPT (ANTI-LOGIN LINTAS PERANGKAT) ===
+      // === CEK REAL-TIME KE SERVER (VALIDASI LINTAS PERANGKAT & LINTAS BROWSER) ===
       const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
         const htmlTombolAsli = btnLanjut ? btnLanjut.innerHTML : "";
@@ -1461,11 +1537,15 @@
           btnLanjut.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Memeriksa Server...</span>`;
         }
         try {
+          const deviceId = ambilDeviceIdLokal();
+          const hwId = await buatFingerprintPerangkat();
+          const hasOverride = localStorage.getItem(`cbt_proctor_override_${ujianIdCek}`) === "1" ? "1" : "0";
+
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 7000);
           const sep = scriptUrl.includes("?") ? "&" : "?";
           const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
-          const urlCek = `${scriptUrl}${sep}action=cek_status_peserta&ujian_id=${encodeURIComponent(ujianIdCek)}&mapel=${encodeURIComponent(mapelLengkap)}&no_peserta=${encodeURIComponent(noUpper)}&_t=${Date.now()}`;
+          const urlCek = `${scriptUrl}${sep}action=cek_status_peserta&ujian_id=${encodeURIComponent(ujianIdCek)}&mapel=${encodeURIComponent(mapelLengkap)}&no_peserta=${encodeURIComponent(noUpper)}&nama=${encodeURIComponent(nama)}&device_id=${encodeURIComponent(deviceId)}&hw_id=${encodeURIComponent(hwId)}&override=${hasOverride}&_t=${Date.now()}`;
 
           const respCek = await fetch(urlCek, {
             method: "GET",
@@ -1475,20 +1555,35 @@
           clearTimeout(timeoutId);
 
           const hasilCek = await respCek.json();
+          if (hasilCek && hasilCek.status === "device_locked") {
+            infoKunciPerangkatServer = {
+              noPeserta: hasilCek.lockedNo || "-",
+              nama: hasilCek.lockedNama || "Peserta Lain"
+            };
+            errDiv.innerHTML = renderPesanPerangkatTerkunci(
+              ujianIdCek,
+              infoKunciPerangkatServer.nama,
+              infoKunciPerangkatServer.noPeserta
+            );
+            errDiv.classList.remove("hidden");
+            return;
+          }
+
           if (hasilCek && hasilCek.status === "blocked") {
-            // Simpan status blokir ke perangkat ini agar langsung terkunci permanen
             if (hasilCek.reason === "disqualified") {
               if (!localDisq.includes(noUpper)) {
                 localDisq.push(noUpper);
                 localStorage.setItem(keyDisqualified, JSON.stringify(localDisq));
               }
             }
-            if (!localSub.includes(noUpper)) {
-              localSub.push(noUpper);
-              localStorage.setItem(keySubmitted, JSON.stringify(localSub));
+            if (hasilCek.reason === "disqualified" || hasilCek.reason === "submitted") {
+              if (!localSub.includes(noUpper)) {
+                localSub.push(noUpper);
+                localStorage.setItem(keySubmitted, JSON.stringify(localSub));
+              }
             }
 
-            errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK SERVER!</b><br>${hasilCek.message || "Nomor peserta sudah menyelesaikan atau didiskualifikasi pada ujian ini."}`;
+            errDiv.innerHTML = `<i class="fa-solid fa-ban text-red-600"></i> <b>AKSES DITOLAK SERVER!</b><br>${hasilCek.message || "Nomor peserta tidak dapat digunakan."}`;
             errDiv.classList.remove("hidden");
             return;
           }
@@ -1535,7 +1630,42 @@
       document.getElementById("layarPortalSiswa").classList.remove("hidden");
     }
 
-    function mulaiUjian() {
+    async function mulaiUjian() {
+      const btnMulai = document.getElementById("btnMulaiUjian");
+      const htmlMulaiAsli = btnMulai ? btnMulai.innerHTML : "";
+
+      // Klaim dan kunci sesi + perangkat fisik secara atomik di server sebelum soal dibuka
+      const scriptUrl = ambilUrlServerCloud();
+      if (scriptUrl) {
+        if (btnMulai) {
+          btnMulai.disabled = true;
+          btnMulai.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Mengunci Sesi...`;
+        }
+        try {
+          const deviceId = ambilDeviceIdLokal();
+          const hwId = await buatFingerprintPerangkat();
+          const hasOverride = localStorage.getItem(`cbt_proctor_override_${paketSoalAktif.id}`) === "1" ? "1" : "0";
+          const sep = scriptUrl.includes("?") ? "&" : "?";
+          const mapelLengkap = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
+          const urlClaim = `${scriptUrl}${sep}action=claim_session&ujian_id=${encodeURIComponent(paketSoalAktif.id)}&mapel=${encodeURIComponent(mapelLengkap)}&no_peserta=${encodeURIComponent(identitasMurid.noPeserta)}&nama=${encodeURIComponent(identitasMurid.nama)}&device_id=${encodeURIComponent(deviceId)}&hw_id=${encodeURIComponent(hwId)}&override=${hasOverride}&_t=${Date.now()}`;
+
+          const respClaim = await fetch(urlClaim, { method: "GET", cache: "no-store" });
+          const resClaim = await respClaim.json();
+          if (resClaim && (resClaim.status === "blocked" || resClaim.status === "device_locked")) {
+            alert(resClaim.message || "Sesi ujian ditolak oleh server.");
+            batalKonfirmasiKembaliKePortal();
+            return;
+          }
+        } catch (eClaim) {
+          console.warn("Klaim sesi server dilewati (offline):", eClaim);
+        } finally {
+          if (btnMulai) {
+            btnMulai.disabled = false;
+            btnMulai.innerHTML = htmlMulaiAsli;
+          }
+        }
+      }
+
       try {
         if (document.documentElement.requestFullscreen) {
           document.documentElement.requestFullscreen().catch(() => {});
@@ -2262,7 +2392,6 @@
         localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
       } catch (e) {}
 
-      // Gunakan ambilUrlServerCloud() agar config.js selalu terbaca di perangkat baru
       const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
         const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
@@ -2272,14 +2401,12 @@
         const sep = scriptUrl.includes("?") ? "&" : "?";
         const urlMark = `${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&mapel=${mapelMark}&no=${noMark}&disq=${disqMark}&_t=${Date.now()}`;
 
-        // 1. Segera kunci status di Cloud dengan keepalive agar tidak terputus jika browser ditutup
         const janjiMark = fetch(urlMark, {
           method: "GET",
           cache: "no-store",
           keepalive: true
         }).catch(() => {});
 
-        // 2. Kirim baris nilai lengkap ke Google Sheets
         const janjiPost = fetch(scriptUrl, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -2299,6 +2426,7 @@
         await Promise.allSettled([janjiMark, janjiPost]);
       }
 
+      // Tetap pertahankan kunci perangkat di perangkat ini setelah selesai agar tidak bisa dipakai teman
       localStorage.setItem(keyDevice, JSON.stringify({
         noPeserta: identitasMurid.noPeserta,
         nama: identitasMurid.nama,
@@ -2396,7 +2524,6 @@
             localStorage.setItem(keySubmitted, JSON.stringify(submittedPesertas));
           }
 
-          // Kirim sinyal blokir instan ke server sebelum tab sempat ditutup
           const scriptUrl = ambilUrlServerCloud();
           if (scriptUrl) {
             const sep = scriptUrl.includes("?") ? "&" : "?";
