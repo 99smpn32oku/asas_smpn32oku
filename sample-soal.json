@@ -1,0 +1,160 @@
+{
+  "mapel": "IPA & Matematika Terpadu",
+  "kelas": "Kelas VII",
+  "durasi": 60,
+  "token": "SMP-7",
+  "googleScriptUrl": "",
+  "acakSoal": false,
+  "aktifkanAntiCurang": true,
+  "tampilkanNilai": true,
+  "tampilkanBobot": true,
+  "daftarSoal": [
+    {
+      "id": "soal_1",
+      "tipe": "PG",
+      "skor": 4,
+      "teks": "Berdasarkan rumus phytagoras di atas, berapakah panjang sisi miring (c) jika sisi a = 6 cm dan b = 8 cm?",
+      "posisiGambar": "atas",
+      "gambar": "https://images.unsplash.com/photo-1635070041078-e363dbe005cb?w=400&auto=format&fit=crop&q=60",
+      "pilihan": {
+        "A": {
+          "teks": "9 cm",
+          "gambar": ""
+        },
+        "B": {
+          "teks": "10 cm",
+          "gambar": ""
+        },
+        "C": {
+          "teks": "12 cm",
+          "gambar": ""
+        },
+        "D": {
+          "teks": "14 cm",
+          "gambar": ""
+        }
+      },
+      "kunci": "B"
+    },
+    {
+      "id": "soal_2",
+      "tipe": "PG",
+      "skor": 4,
+      "teks": "Manakah bangun datar di bawah ini yang memiliki simetri putar tingkat 4?",
+      "posisiGambar": "bawah",
+      "gambar": "",
+      "pilihan": {
+        "A": {
+          "teks": "Persegi Panjang",
+          "gambar": ""
+        },
+        "B": {
+          "teks": "Persegi (Bujur Sangkar)",
+          "gambar": ""
+        },
+        "C": {
+          "teks": "Segitiga Sama Sisi",
+          "gambar": ""
+        },
+        "D": {
+          "teks": "Trapesium Sama Kaki",
+          "gambar": ""
+        }
+      },
+      "kunci": "B"
+    },
+    {
+      "id": "soal_3",
+      "tipe": "PG_KOMPLEKS",
+      "skor": 4,
+      "teks": "Manakah pernyataan di bawah ini yang merupakan ciri-ciri dari tumbuhan dikotil? (Pilih semua jawaban yang benar)",
+      "posisiGambar": "bawah",
+      "gambar": "",
+      "pilihan": {
+        "A": {
+          "teks": "Akar tunggang",
+          "gambar": ""
+        },
+        "B": {
+          "teks": "Tulang daun sejajar",
+          "gambar": ""
+        },
+        "C": {
+          "teks": "Batang berkambium dan bercabang",
+          "gambar": ""
+        },
+        "D": {
+          "teks": "Biji berkeping satu",
+          "gambar": ""
+        }
+      },
+      "kunci": [
+        "A",
+        "C"
+      ]
+    },
+    {
+      "id": "soal_4",
+      "tipe": "MENJODOHKAN",
+      "skor": 4,
+      "teks": "Jodohkanlah butir-butir soal nomor 11 sampai 14 berikut dengan pilihan jawaban yang tersedia pada tabel di bawah:",
+      "posisiGambar": "bawah",
+      "gambar": "",
+      "pasangan": [
+        {
+          "id": "p1",
+          "pernyataan": "11. Organel penghasil energi (ATP) melalui proses respirasi sel",
+          "kunci": "B",
+          "skor": 4
+        },
+        {
+          "id": "p2",
+          "pernyataan": "12. Tempat berlangsungnya fotosintesis pada sel tumbuhan",
+          "kunci": "C",
+          "skor": 4
+        },
+        {
+          "id": "p3",
+          "pernyataan": "13. Tempat terjadinya sintesis protein dalam sel",
+          "kunci": "A",
+          "skor": 4
+        },
+        {
+          "id": "p4",
+          "pernyataan": "14. Berfungsi dalam proses pencernaan intrasel dan autofagi",
+          "kunci": "D",
+          "skor": 4
+        }
+      ],
+      "pilihanKanan": [
+        {
+          "kode": "A",
+          "teks": "Ribosom",
+          "gambar": ""
+        },
+        {
+          "kode": "B",
+          "teks": "Mitokondria",
+          "gambar": ""
+        },
+        {
+          "kode": "C",
+          "teks": "Kloroplas",
+          "gambar": ""
+        },
+        {
+          "kode": "D",
+          "teks": "Lisosom",
+          "gambar": ""
+        }
+      ]
+    }
+  ],
+  "soalEsai": {
+    "teks": "Jelaskan secara singkat bagaimana perpindahan kalor secara konduksi, konveksi, dan radiasi terjadi dalam kehidupan sehari-hari beserta masing-masing 1 contoh nyatanya!",
+    "posisiGambar": "bawah",
+    "gambar": "",
+    "rubrik": "Menjelaskan konduksi (3 poin), konveksi (3 poin), radiasi (3 poin), kerapian kalimat (1 poin)."
+  },
+  "diperbaruiPada": "2026-11-17T14:12:17.224Z"
+}
