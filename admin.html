@@ -1547,7 +1547,7 @@
       alert("Link Portal Murid (Auto-Sync Cloud) berhasil disalin!\n\nBagikan link ini ke grup kelas/guru agar HP murid langsung menerima soal & jadwal terbaru.");
     }
 
-    async function sinkronkanKeCloud(silent = false) {
+    async function sinkronkanKeCloud(silent = false, forceStatusSesi = false) {
       const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
       const statusBox = document.getElementById("statusSinkronCloud");
       const btnHeader = document.getElementById("btnSinkronCloudHeader");
@@ -1558,7 +1558,7 @@
           alert("URL Google Apps Script belum diisi! Silakan isi di tab 'Google Sheets & Backup Database' terlebih dahulu.");
           gantiTabAdmin("pengaturan");
         }
-        return;
+        return Promise.reject(new Error("URL Google Apps Script belum diisi"));
       }
 
       const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
@@ -1566,7 +1566,7 @@
         if (!silent) {
           alert("Sesi server belum aktif (mungkin Anda baru saja mengubah URL Apps Script atau membuka sesi offline).\n\nSilakan klik tombol 'Kunci' di kanan atas lalu login ulang sekali agar sesi Cloud aktif.");
         }
-        return;
+        return Promise.reject(new Error("Sesi server belum aktif"));
       }
 
       if (teksHeader) teksHeader.textContent = "Mengirim...";
@@ -1577,7 +1577,8 @@
           action: "admin_push_db",
           sessionToken,
           password: adminPassMem,
-          db: dbSekolah
+          db: dbSekolah,
+          forceStatusSesi: forceStatusSesi === true
         });
 
         if (res.status === "success") {
@@ -1586,12 +1587,14 @@
             statusBox.className = "text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200 block";
             statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i> <b>Berhasil Disinkronkan ke Cloud!</b> Seluruh soal, jadwal, daftar siswa, dan status buka/tutup ujian kini sudah aktif di HP murid.`;
           }
+          return res;
         } else if (res.status === "unauthorized") {
           sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
           if (teksHeader) teksHeader.textContent = "Perlu Login Cloud";
           if (!silent) {
             alert(res.message || "Sesi server kedaluwarsa. Silakan kunci & login ulang untuk mengirim ke Cloud.");
           }
+          return Promise.reject(new Error(res.message || "Unauthorized"));
         } else {
           throw new Error(res.message || "Gagal sinkronisasi");
         }
@@ -1601,6 +1604,7 @@
           statusBox.className = "text-xs rounded-lg p-2.5 bg-red-50 text-red-800 border border-red-200 block";
           statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-red-600"></i> <b>Gagal mengirim ke Cloud:</b> ${e.message}. Pastikan Code.gs sudah di-deploy ulang dengan izin DriveApp.`;
         }
+        return Promise.reject(e);
       } finally {
         if (btnHeader) btnHeader.disabled = false;
       }
@@ -2262,7 +2266,8 @@
     }
 
     function resetSemuaSesiPeserta() {
-      if (confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, catatan pelanggaran, diskualifikasi, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali dengan status pelanggaran bersih (0/3).")) {
+      if (confirm("Reset seluruh sesi nomor peserta (termasuk status selesai, catatan pelanggaran, diskualifikasi, dan ikatan kunci perangkat)?\n\nIni berguna saat memulai simulasi atau gladi baru agar seluruh murid dapat masuk kembali dengan status pelanggaran bersih (0/3).\n\nPerubahan akan langsung disinkronkan ke Cloud agar berlaku di semua perangkat.")) {
+        // 1. Bersihkan localStorage di browser Admin
         Object.keys(localStorage).forEach(key => {
           if (
             key.startsWith("cbt_submitted_") ||
@@ -2276,15 +2281,21 @@
           }
         });
 
-        // Catat timestamp reset global agar tab/perangkat siswa yang sedang terbuka ikut membersihkan status pelanggaran
+        // 2. Bersihkan statusSesi di Cloud DB (ini yang membuat status tampil di Admin dari mana saja)
+        dbSekolah.statusSesi = {};
         dbSekolah.resetSessionTimestamp = Date.now();
         simpanDatabaseKeStorage();
 
-        // Perbarui tampilan tabel status siswa di Admin
-        renderDaftarSiswa();
-        updateStatistik();
-
-        alert("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat telah berhasil direset (0/3 pelanggaran). Seluruh murid kini dapat masuk kembali.");
+        // 3. Langsung push ke Cloud agar murid & Admin lain ikut ter-reset (forceStatusSesi = true)
+        sinkronkanKeCloud(true, true).then(() => {
+          renderDaftarSiswa();
+          updateStatistik();
+          alert("Seluruh sesi ujian, status pelanggaran, catatan diskualifikasi, dan kunci ikatan perangkat telah berhasil direset (0/3 pelanggaran).\n\nData sudah disinkronkan ke Cloud. Seluruh murid kini dapat masuk kembali.");
+        }).catch(() => {
+          renderDaftarSiswa();
+          updateStatistik();
+          alert("Reset lokal berhasil, namun gagal sinkron ke Cloud. Silakan tekan tombol Sinkron Cloud secara manual.");
+        });
       }
     }
 
@@ -2545,15 +2556,28 @@
     }
 
     // Helper: Periksa status sesi siswa di setiap mata pelajaran
+    // Prioritas: statusSesi di Cloud DB (lintas perangkat) → fallback localStorage
     function periksaStatusSiswaDiSemuaUjian(noPeserta) {
       const listUjian = dbSekolah.daftarUjian || [];
       const catatan = [];
+      const statusSesiCloud = dbSekolah.statusSesi || {};
 
       listUjian.forEach(u => {
-        const keySubmitted = `cbt_submitted_${u.id}`;
-        const submittedList = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
-        const keyDisqualified = `cbt_disqualified_${u.id}`;
-        const disqList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
+        // Ambil dari Cloud dulu
+        let submittedList = [];
+        let disqList = [];
+        if (statusSesiCloud[u.id]) {
+          submittedList = Array.isArray(statusSesiCloud[u.id].submitted) ? statusSesiCloud[u.id].submitted : [];
+          disqList = Array.isArray(statusSesiCloud[u.id].disqualified) ? statusSesiCloud[u.id].disqualified : [];
+        }
+
+        // Fallback ke localStorage (untuk kompatibilitas sesi lama / offline)
+        if (submittedList.length === 0 && disqList.length === 0) {
+          const keySubmitted = `cbt_submitted_${u.id}`;
+          submittedList = JSON.parse(localStorage.getItem(keySubmitted) || "[]");
+          const keyDisqualified = `cbt_disqualified_${u.id}`;
+          disqList = JSON.parse(localStorage.getItem(keyDisqualified) || "[]");
+        }
 
         if (disqList.includes(noPeserta)) {
           catatan.push(`<span class="inline-flex items-center gap-1 text-[10px] bg-red-100 text-red-800 font-bold px-1.5 py-0.5 rounded border border-red-300"><i class="fa-solid fa-ban text-[9px]"></i> Diskualifikasi: ${u.mapel}</span>`);
@@ -2827,11 +2851,13 @@
     // FITUR PENYELAMAT TU: RESET & ALIKHAN SESI
     // ==========================================
     function resetSesiMuridTunggal(noPeserta, nama) {
-      if (!confirm(`Buka kunci & reset sesi pengerjaan khusus untuk:\n\n👤 Nama: ${nama}\n🏷️ No. Peserta: ${noPeserta}\n\nIni akan menghapus status 'Sudah Selesai' dan catatan pelanggaran HANYA untuk nomor peserta ini, sehingga murid dapat masuk kembali tanpa menghapus data murid lainnya. Lanjutkan?`)) {
+      if (!confirm(`Buka kunci & reset sesi pengerjaan khusus untuk:\n\n👤 Nama: ${nama}\n🏷️ No. Peserta: ${noPeserta}\n\nIni akan menghapus status 'Sudah Selesai' dan catatan pelanggaran HANYA untuk nomor peserta ini, sehingga murid dapat masuk kembali tanpa menghapus data murid lainnya.\n\nPerubahan akan disinkronkan ke Cloud. Lanjutkan?`)) {
         return;
       }
 
       const listUjian = dbSekolah.daftarUjian || [];
+
+      // 1. Bersihkan localStorage di browser Admin
       listUjian.forEach(u => {
         const keySub = `cbt_submitted_${u.id}`;
         let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
@@ -2863,8 +2889,28 @@
         }
       });
 
-      renderDaftarSiswa();
-      alert(`KUNCI BERHASIL DIBUKA!\n\nNomor Peserta ${noPeserta} (${nama}) kini telah bebas dan dapat langsung login kembali untuk mengerjakan ujian.`);
+      // 2. Bersihkan juga di statusSesi Cloud
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      listUjian.forEach(u => {
+        if (!dbSekolah.statusSesi[u.id]) return;
+        const sesi = dbSekolah.statusSesi[u.id];
+        if (Array.isArray(sesi.submitted)) {
+          sesi.submitted = sesi.submitted.filter(n => n !== noPeserta);
+        }
+        if (Array.isArray(sesi.disqualified)) {
+          sesi.disqualified = sesi.disqualified.filter(n => n !== noPeserta);
+        }
+      });
+      simpanDatabaseKeStorage();
+
+      // 3. Push ke Cloud (forceStatusSesi = true agar penghapusan status tidak tertimpa merge)
+      sinkronkanKeCloud(true, true).then(() => {
+        renderDaftarSiswa();
+        alert(`KUNCI BERHASIL DIBUKA & DISINKRONKAN!\n\nNomor Peserta ${noPeserta} (${nama}) kini telah bebas dan dapat langsung login kembali untuk mengerjakan ujian.`);
+      }).catch(() => {
+        renderDaftarSiswa();
+        alert(`Kunci lokal berhasil dibuka, namun gagal sinkron ke Cloud.\nSilakan tekan tombol Sinkron Cloud secara manual.`);
+      });
     }
 
     let noSumberSedangDialihkan = "";

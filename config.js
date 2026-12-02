@@ -9,5 +9,5 @@
  *   googleScriptUrl: "https://script.google.com/macros/s/AKfycbx.../exec"
  */
 window.CBT_SCHOOL_CONFIG = {
-  googleScriptUrl: "https://script.google.com/macros/s/AKfycbyO1ukGwF2KXdNHXMzsA8TyqV9RORAEdpfGVW1UPIGdWBb1SX1sIzVtr9El-UPahm9c/exec"
+  googleScriptUrl: ""
 };

@@ -37,13 +37,21 @@ function validasiAdminAkses_(props, data) {
   return false;
 }
 
+var CLOUD_DB_SHEET_NAME_ = "__CBT_CLOUD_DB__";
+var CLOUD_CHUNK_SIZE_ = 45000;
+
 function bacaCloudDatabase_(props) {
-  var fileId = props.getProperty("CBT_CLOUD_DB_FILE_ID");
-  if (!fileId) return null;
   try {
-    var file = DriveApp.getFileById(fileId);
-    var content = file.getBlob().getDataAsString("UTF-8");
-    return JSON.parse(content);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(CLOUD_DB_SHEET_NAME_);
+    if (!sheet || sheet.getLastRow() === 0) return null;
+    var values = sheet.getRange(1, 1, sheet.getLastRow(), 1).getValues();
+    var joined = "";
+    for (var i = 0; i < values.length; i++) {
+      joined += String(values[i][0] || "");
+    }
+    if (!joined) return null;
+    return JSON.parse(joined);
   } catch (e) {
     return null;
   }
@@ -51,17 +59,24 @@ function bacaCloudDatabase_(props) {
 
 function simpanCloudDatabase_(props, dbObj) {
   var jsonStr = JSON.stringify(dbObj);
-  var fileId = props.getProperty("CBT_CLOUD_DB_FILE_ID");
-  if (fileId) {
-    try {
-      var existing = DriveApp.getFileById(fileId);
-      existing.setContent(jsonStr);
-      return fileId;
-    } catch (e) {}
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(CLOUD_DB_SHEET_NAME_);
+  if (!sheet) {
+    sheet = ss.insertSheet(CLOUD_DB_SHEET_NAME_);
   }
-  var newFile = DriveApp.createFile("CBT_CLOUD_DATABASE.json", jsonStr, MimeType.PLAIN_TEXT);
-  props.setProperty("CBT_CLOUD_DB_FILE_ID", newFile.getId());
-  return newFile.getId();
+  if (!sheet.isSheetHidden()) {
+    sheet.hideSheet();
+  }
+  sheet.clearContents();
+
+  var rows = [];
+  for (var i = 0; i < jsonStr.length; i += CLOUD_CHUNK_SIZE_) {
+    rows.push([jsonStr.substring(i, i + CLOUD_CHUNK_SIZE_)]);
+  }
+  if (rows.length > 0) {
+    sheet.getRange(1, 1, rows.length, 1).setValues(rows);
+  }
+  return CLOUD_DB_SHEET_NAME_;
 }
 
 function handleAdminAuthAction_(data) {
@@ -186,6 +201,45 @@ function handleAdminAuthAction_(data) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
     var dbToSave = data.db;
+
+    // Merge statusSesi agar submit murid yang baru masuk tidak tertimpa
+    // oleh push Admin yang masih membawa statusSesi lama/kosong.
+    // Jika Admin mengirim forceStatusSesi=true (saat Reset), maka ganti total.
+    try {
+      var forceReplaceStatus = (data.forceStatusSesi === true);
+      var existingDb = bacaCloudDatabase_(props);
+
+      if (!forceReplaceStatus && existingDb && existingDb.statusSesi && typeof existingDb.statusSesi === "object") {
+        if (!dbToSave.statusSesi) dbToSave.statusSesi = {};
+        var existingSesi = existingDb.statusSesi;
+        var incomingSesi = dbToSave.statusSesi;
+        Object.keys(existingSesi).forEach(function(ujianId) {
+          if (!incomingSesi[ujianId]) {
+            incomingSesi[ujianId] = existingSesi[ujianId];
+          } else {
+            // Gabungkan submitted & disqualified (union)
+            var exSub = Array.isArray(existingSesi[ujianId].submitted) ? existingSesi[ujianId].submitted : [];
+            var inSub = Array.isArray(incomingSesi[ujianId].submitted) ? incomingSesi[ujianId].submitted : [];
+            var mergedSub = inSub.slice();
+            exSub.forEach(function(n) {
+              if (mergedSub.indexOf(n) === -1) mergedSub.push(n);
+            });
+            var exDisq = Array.isArray(existingSesi[ujianId].disqualified) ? existingSesi[ujianId].disqualified : [];
+            var inDisq = Array.isArray(incomingSesi[ujianId].disqualified) ? incomingSesi[ujianId].disqualified : [];
+            var mergedDisq = inDisq.slice();
+            exDisq.forEach(function(n) {
+              if (mergedDisq.indexOf(n) === -1) mergedDisq.push(n);
+            });
+            incomingSesi[ujianId].submitted = mergedSub;
+            incomingSesi[ujianId].disqualified = mergedDisq;
+          }
+        });
+      }
+      // Jika forceReplaceStatus = true, biarkan statusSesi dari Admin apa adanya (bisa kosong setelah reset)
+    } catch (mergeErr) {
+      // Lanjutkan tanpa merge jika gagal
+    }
+
     dbToSave.cloudUpdatedAt = new Date().toISOString();
     simpanCloudDatabase_(props, dbToSave);
     return ContentService.createTextOutput(JSON.stringify({
@@ -337,6 +391,45 @@ function doPost(e) {
 
     // Auto-fit kolom agar pas dibaca
     sheet.autoResizeColumns(1, 11);
+
+    // ============================================================
+    // Update status sesi di Cloud DB agar Admin melihat real-time
+    // ============================================================
+    try {
+      var ujianId = String(data.ujian_id || "").trim();
+      var noPesertaSubmit = String(data.no_peserta || data.nisn || "").trim();
+      if (ujianId && noPesertaSubmit) {
+        var props = PropertiesService.getScriptProperties();
+        var cloudDb = bacaCloudDatabase_(props);
+        if (!cloudDb) cloudDb = {};
+        if (!cloudDb.statusSesi) cloudDb.statusSesi = {};
+        if (!cloudDb.statusSesi[ujianId]) {
+          cloudDb.statusSesi[ujianId] = { submitted: [], disqualified: [] };
+        }
+        var sesi = cloudDb.statusSesi[ujianId];
+        if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+        if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
+
+        // Tandai sebagai submitted
+        if (sesi.submitted.indexOf(noPesertaSubmit) === -1) {
+          sesi.submitted.push(noPesertaSubmit);
+        }
+
+        // Jika diskualifikasi / auto-submit karena curang, catat juga
+        var statusKecurangan = String(data.status_kecurangan || "");
+        if (statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1) {
+          if (sesi.disqualified.indexOf(noPesertaSubmit) === -1) {
+            sesi.disqualified.push(noPesertaSubmit);
+          }
+        }
+
+        cloudDb.cloudUpdatedAt = new Date().toISOString();
+        simpanCloudDatabase_(props, cloudDb);
+      }
+    } catch (statusErr) {
+      // Jangan gagalkan penyimpanan nilai hanya karena update status gagal
+      console.error("Gagal update statusSesi: " + statusErr.toString());
+    }
 
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
