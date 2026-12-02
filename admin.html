@@ -3044,7 +3044,7 @@
       }
     }
 
-    async function eksekusiAlihkanNilai() {
+    function eksekusiAlihkanNilai() {
       const noSumber = document.getElementById("alihkanNoSumber").value.trim().toUpperCase();
       const noTarget = document.getElementById("alihkanNoTarget").value.trim().toUpperCase();
       const idUjian = document.getElementById("alihkanSelectUjian").value;
@@ -3059,130 +3059,81 @@
       }
 
       const ujian = (dbSekolah.daftarUjian || []).find(u => u.id === idUjian);
-      if (!ujian) {
-        alert("Ujian tidak ditemukan.");
-        return;
+      const namaUjian = ujian ? ujian.mapel : idUjian;
+
+      // 1. Pindahkan status submit di localStorage
+      const keySub = `cbt_submitted_${idUjian}`;
+      let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
+      subList = subList.filter(n => n !== noSumber);
+      if (!subList.includes(noTarget)) {
+        subList.push(noTarget);
       }
-      const namaUjian = ujian.mapel || idUjian;
-      // Nama sheet di Spreadsheet mengikuti format: "Mapel (Kelas)"
-      const namaSheet = `${ujian.mapel} (${ujian.kelas})`;
+      localStorage.setItem(keySub, JSON.stringify(subList));
 
-      // Cari data identitas target dari whitelist
-      const siswaTarget = (dbSekolah.daftarSiswa || []).find(s => String(s.noPeserta || "").toUpperCase() === noTarget);
-      const namaTarget = siswaTarget ? siswaTarget.nama : "";
-      const kelasTarget = siswaTarget ? siswaTarget.kelas : (ujian.kelas || "");
-
-      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
-      if (!gasUrl) {
-        alert("URL Google Apps Script belum diisi. Isi dulu di tab Pengaturan.");
-        return;
+      // 2. Pindahkan status diskualifikasi di localStorage (jika ada)
+      const keyDisq = `cbt_disqualified_${idUjian}`;
+      const oldDisq = JSON.parse(localStorage.getItem(keyDisq) || "[]");
+      const sumberPernahDisq = oldDisq.map(n => String(n).toUpperCase()).includes(noSumber);
+      let disqList = oldDisq.filter(n => String(n).toUpperCase() !== noSumber);
+      if (sumberPernahDisq && !disqList.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        disqList.push(noTarget);
       }
+      localStorage.setItem(keyDisq, JSON.stringify(disqList));
 
-      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
-      if (!sessionToken && !adminPassMem) {
-        alert("Sesi Cloud belum aktif. Kunci lalu login ulang Admin terlebih dahulu.");
-        return;
-      }
-
-      // Nonaktifkan tombol sementara
-      const btnAlih = document.querySelector("#modalAlihkanNilai button.bg-blue-700");
-      if (btnAlih) {
-        btnAlih.disabled = true;
-        btnAlih.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Memindahkan...`;
+      // 3. Pindahkan progress jawaban lokal (jika masih ada di browser Admin)
+      const keyJawabanSumber = `cbt_jawaban_${noSumber}_${idUjian}`;
+      const savedJawaban = localStorage.getItem(keyJawabanSumber);
+      if (savedJawaban) {
+        localStorage.setItem(`cbt_jawaban_${noTarget}_${idUjian}`, savedJawaban);
+        localStorage.removeItem(keyJawabanSumber);
       }
 
-      try {
-        // 1. Panggil server untuk memindahkan baris nilai di Spreadsheet + update statusSesi
-        const res = await panggilServerAuthGas(gasUrl, {
-          action: "admin_alihkan_nilai",
-          sessionToken,
-          password: adminPassMem,
-          no_sumber: noSumber,
-          no_target: noTarget,
-          nama_target: namaTarget,
-          kelas_target: kelasTarget,
-          nama_sheet: namaSheet,
-          mapel: namaSheet,
-          ujian_id: idUjian
-        });
-
-        if (res.status === "unauthorized") {
-          sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
-          throw new Error(res.message || "Sesi kedaluwarsa. Login ulang Admin.");
-        }
-        if (res.status !== "success") {
-          throw new Error(res.message || "Gagal mengalihkan nilai di server.");
-        }
-
-        // 2. Update localStorage agar konsisten di browser Admin
-        const keySub = `cbt_submitted_${idUjian}`;
-        let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
-        subList = subList.filter(n => String(n).toUpperCase() !== noSumber);
-        if (!subList.map(n => String(n).toUpperCase()).includes(noTarget)) {
-          subList.push(noTarget);
-        }
-        localStorage.setItem(keySub, JSON.stringify(subList));
-
-        const keyDisq = `cbt_disqualified_${idUjian}`;
-        const oldDisq = JSON.parse(localStorage.getItem(keyDisq) || "[]");
-        const sumberPernahDisq = oldDisq.map(n => String(n).toUpperCase()).includes(noSumber);
-        let disqList = oldDisq.filter(n => String(n).toUpperCase() !== noSumber);
-        if (sumberPernahDisq && !disqList.map(n => String(n).toUpperCase()).includes(noTarget)) {
-          disqList.push(noTarget);
-        }
-        localStorage.setItem(keyDisq, JSON.stringify(disqList));
-
-        // Bersihkan progress jawaban & device lock sumber
-        localStorage.removeItem(`cbt_jawaban_${noSumber}_${idUjian}`);
-        localStorage.removeItem(`cbt_pelanggaran_${noSumber}_${idUjian}`);
-        const keyDevice = `cbt_device_lock_${idUjian}`;
-        const devStr = localStorage.getItem(keyDevice);
-        if (devStr) {
-          try {
-            const dev = JSON.parse(devStr);
-            if (dev && String(dev.noPeserta).toUpperCase() === noSumber) {
-              localStorage.removeItem(keyDevice);
-            }
-          } catch (e) {}
-        }
-
-        // 3. Update statusSesi lokal dari respons server (atau paksa)
-        if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
-        if (res.statusSesi) {
-          dbSekolah.statusSesi = res.statusSesi;
-        } else {
-          if (!dbSekolah.statusSesi[idUjian]) {
-            dbSekolah.statusSesi[idUjian] = { submitted: [], disqualified: [] };
+      // 4. Bersihkan kunci perangkat jika terkunci atas nama sumber
+      const keyDevice = `cbt_device_lock_${idUjian}`;
+      const devStr = localStorage.getItem(keyDevice);
+      if (devStr) {
+        try {
+          const dev = JSON.parse(devStr);
+          if (dev && String(dev.noPeserta).toUpperCase() === noSumber) {
+            localStorage.removeItem(keyDevice);
           }
-          const sesi = dbSekolah.statusSesi[idUjian];
-          sesi.submitted = (sesi.submitted || []).filter(n => String(n).toUpperCase() !== noSumber);
-          if (!sesi.submitted.map(n => String(n).toUpperCase()).includes(noTarget)) {
-            sesi.submitted.push(noTarget);
-          }
-          sesi.disqualified = (sesi.disqualified || []).filter(n => String(n).toUpperCase() !== noSumber);
-          if (sumberPernahDisq && !sesi.disqualified.map(n => String(n).toUpperCase()).includes(noTarget)) {
-            sesi.disqualified.push(noTarget);
-          }
-        }
-        simpanDatabaseKeStorage();
+        } catch (e) {}
+      }
 
-        tutupModalAlihkanNilai();
+      // 5. Update statusSesi di Cloud DB agar panel Admin lintas perangkat ikut berubah
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      if (!dbSekolah.statusSesi[idUjian]) {
+        dbSekolah.statusSesi[idUjian] = { submitted: [], disqualified: [] };
+      }
+      const sesi = dbSekolah.statusSesi[idUjian];
+      if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+      if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
+
+      // Pindahkan submitted
+      sesi.submitted = sesi.submitted.filter(n => String(n).toUpperCase() !== noSumber);
+      if (!sesi.submitted.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.submitted.push(noTarget);
+      }
+
+      // Pindahkan disqualified (jika ada)
+      const pernahDisqCloud = sesi.disqualified.map(n => String(n).toUpperCase()).includes(noSumber);
+      sesi.disqualified = sesi.disqualified.filter(n => String(n).toUpperCase() !== noSumber);
+      if (pernahDisqCloud && !sesi.disqualified.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.disqualified.push(noTarget);
+      }
+
+      simpanDatabaseKeStorage();
+
+      tutupModalAlihkanNilai();
+
+      // 6. Sinkronkan ke Cloud
+      sinkronkanKeCloud(true, true).then(() => {
         renderDaftarSiswa();
-
-        alert(`PENGALIHAN BERHASIL!\n\n` +
-          `✓ Nilai di Google Sheets dipindahkan: ${noSumber} → ${noTarget}\n` +
-          `✓ Status: Nomor ${noSumber} (korban) BEBAS\n` +
-          `✓ Status: Nomor ${noTarget} (pelaku) ditandai SELESAI (tidak bisa mengerjakan ulang)\n\n` +
-          `Minta murid korban menekan "Muat Ulang" di HP-nya agar nomornya terbuka.`);
-
-      } catch (err) {
-        alert("Gagal mengalihkan nilai:\n\n" + (err.message || err));
-      } finally {
-        if (btnAlih) {
-          btnAlih.disabled = false;
-          btnAlih.innerHTML = `<i class="fa-solid fa-right-left"></i> <span>Alihkan Sekarang</span>`;
-        }
-      }
+        alert(`PENGALIHAN SUKSES & TERSINKRON!\n\nHasil pengerjaan ujian '${namaUjian}' telah berhasil dialihkan dari ${noSumber} → ${noTarget}.\n\nNomor ${noSumber} kini telah bebas. Murid pemilik asli nomor tersebut sudah bisa masuk untuk mengerjakan ujiannya sendiri.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama. Silakan edit manual di Spreadsheet jika diperlukan.`);
+      }).catch(() => {
+        renderDaftarSiswa();
+        alert(`Pengalihan lokal berhasil, namun gagal sinkron ke Cloud.\nSilakan tekan tombol Sinkron Cloud secara manual.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama.`);
+      });
     }
   </script>
 </body>
