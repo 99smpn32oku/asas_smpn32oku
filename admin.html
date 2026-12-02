@@ -2972,23 +2972,26 @@
       const ujian = (dbSekolah.daftarUjian || []).find(u => u.id === idUjian);
       const namaUjian = ujian ? ujian.mapel : idUjian;
 
-      // 1. Pindahkan status submit
+      // 1. Pindahkan status submit di localStorage
       const keySub = `cbt_submitted_${idUjian}`;
       let subList = JSON.parse(localStorage.getItem(keySub) || "[]");
-      
       subList = subList.filter(n => n !== noSumber);
       if (!subList.includes(noTarget)) {
         subList.push(noTarget);
       }
       localStorage.setItem(keySub, JSON.stringify(subList));
 
-      // 2. Bersihkan diskualifikasi sumber
+      // 2. Pindahkan status diskualifikasi di localStorage (jika ada)
       const keyDisq = `cbt_disqualified_${idUjian}`;
-      let disqList = JSON.parse(localStorage.getItem(keyDisq) || "[]");
-      disqList = disqList.filter(n => n !== noSumber);
+      const oldDisq = JSON.parse(localStorage.getItem(keyDisq) || "[]");
+      const sumberPernahDisq = oldDisq.map(n => String(n).toUpperCase()).includes(noSumber);
+      let disqList = oldDisq.filter(n => String(n).toUpperCase() !== noSumber);
+      if (sumberPernahDisq && !disqList.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        disqList.push(noTarget);
+      }
       localStorage.setItem(keyDisq, JSON.stringify(disqList));
 
-      // 3. Pindahkan progress jawaban
+      // 3. Pindahkan progress jawaban lokal (jika masih ada di browser Admin)
       const keyJawabanSumber = `cbt_jawaban_${noSumber}_${idUjian}`;
       const savedJawaban = localStorage.getItem(keyJawabanSumber);
       if (savedJawaban) {
@@ -2996,10 +2999,52 @@
         localStorage.removeItem(keyJawabanSumber);
       }
 
-      tutupModalAlihkanNilai();
-      renderDaftarSiswa();
+      // 4. Bersihkan kunci perangkat jika terkunci atas nama sumber
+      const keyDevice = `cbt_device_lock_${idUjian}`;
+      const devStr = localStorage.getItem(keyDevice);
+      if (devStr) {
+        try {
+          const dev = JSON.parse(devStr);
+          if (dev && String(dev.noPeserta).toUpperCase() === noSumber) {
+            localStorage.removeItem(keyDevice);
+          }
+        } catch (e) {}
+      }
 
-      alert(`PENGALIHAN SUKSES!\n\nHasil pengerjaan ujian '${namaUjian}' telah berhasil dialihkan dari ${noSumber} ke nomor ${noTarget}.\n\nNomor ${noSumber} kini telah bebas dan murid pemilik aslinya sudah bisa langsung masuk untuk mengerjakan ujiannya sendiri.`);
+      // 5. Update statusSesi di Cloud DB agar panel Admin lintas perangkat ikut berubah
+      if (!dbSekolah.statusSesi) dbSekolah.statusSesi = {};
+      if (!dbSekolah.statusSesi[idUjian]) {
+        dbSekolah.statusSesi[idUjian] = { submitted: [], disqualified: [] };
+      }
+      const sesi = dbSekolah.statusSesi[idUjian];
+      if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+      if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
+
+      // Pindahkan submitted
+      sesi.submitted = sesi.submitted.filter(n => String(n).toUpperCase() !== noSumber);
+      if (!sesi.submitted.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.submitted.push(noTarget);
+      }
+
+      // Pindahkan disqualified (jika ada)
+      const pernahDisqCloud = sesi.disqualified.map(n => String(n).toUpperCase()).includes(noSumber);
+      sesi.disqualified = sesi.disqualified.filter(n => String(n).toUpperCase() !== noSumber);
+      if (pernahDisqCloud && !sesi.disqualified.map(n => String(n).toUpperCase()).includes(noTarget)) {
+        sesi.disqualified.push(noTarget);
+      }
+
+      simpanDatabaseKeStorage();
+
+      tutupModalAlihkanNilai();
+
+      // 6. Sinkronkan ke Cloud
+      sinkronkanKeCloud(true, true).then(() => {
+        renderDaftarSiswa();
+        alert(`PENGALIHAN SUKSES & TERSINKRON!\n\nHasil pengerjaan ujian '${namaUjian}' telah berhasil dialihkan dari ${noSumber} → ${noTarget}.\n\nNomor ${noSumber} kini telah bebas. Murid pemilik asli nomor tersebut sudah bisa masuk untuk mengerjakan ujiannya sendiri.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama. Silakan edit manual di Spreadsheet jika diperlukan.`);
+      }).catch(() => {
+        renderDaftarSiswa();
+        alert(`Pengalihan lokal berhasil, namun gagal sinkron ke Cloud.\nSilakan tekan tombol Sinkron Cloud secara manual.\n\nCatatan: Nilai di Google Sheets masih tercatat atas nama nomor lama.`);
+      });
     }
   </script>
 </body>
