@@ -37,10 +37,6 @@
       </div>
 
       <!-- PANEL A: SETUP SANDI PERTAMA KALI (JIKA BELUM PERNAH DIATUR) -->
-      <div id="panelCekServerAdmin" class="hidden text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center gap-2">
-        <i class="fa-solid fa-spinner fa-spin text-blue-600"></i> Memeriksa sandi admin di server...
-      </div>
-
       <div id="panelSetupSandiAdmin" class="hidden space-y-3.5 text-xs">
         <div class="bg-blue-50 border border-blue-200 rounded-xl p-3 text-blue-900 leading-relaxed">
           <b><i class="fa-solid fa-circle-info"></i> Aktivasi Keamanan Pertama Kali:</b><br>
@@ -96,8 +92,6 @@
             <input type="url" id="loginAdminGasUrl" placeholder="Tempel URL Google Apps Script Web App..." class="w-full border border-slate-300 rounded-xl px-3 py-2 text-[11px] font-mono outline-none focus:ring-2 focus:ring-blue-600">
           </div>
         </div>
-
-        <div id="infoLoginServerAdmin" class="hidden text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-xl p-2.5 leading-relaxed"></div>
 
         <div id="errorLoginAdmin" class="hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 leading-relaxed"></div>
 
@@ -1069,27 +1063,13 @@
     let adminPassMem = "";
     let timerAutoSyncCloud = null;
 
-    // Setiap permintaan ke server punya batas waktu agar layar tidak "memverifikasi" selamanya.
-    // Login/cek status memakai batas pendek; sinkron data besar memakai batas lebih panjang (default).
-    async function panggilServerAuthGas(url, payload, timeoutMs = 90000) {
-      const pengendali = new AbortController();
-      const pemicu = setTimeout(() => pengendali.abort(), timeoutMs);
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(payload),
-          signal: pengendali.signal
-        });
-        return await resp.json();
-      } catch (err) {
-        if (err && err.name === "AbortError") {
-          throw new Error("TIMEOUT");
-        }
-        throw err;
-      } finally {
-        clearTimeout(pemicu);
-      }
+    async function panggilServerAuthGas(url, payload) {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      return await resp.json();
     }
 
     function cekLockoutLokal() {
@@ -1184,83 +1164,26 @@
       }
     }
 
-    // Tanya server apakah sandi admin sudah pernah diatur. Hasil: true / false / null (server tidak terjangkau)
-    async function cekSandiAdminTerdaftarDiServer(gasUrl) {
-      try {
-        const res = await panggilServerAuthGas(gasUrl, { action: "admin_auth_status" }, 25000);
-        if (res && res.status === "success") return Boolean(res.configured);
-      } catch (e) {
-        console.warn("Gagal memeriksa status sandi admin di server:", e);
-      }
-      return null;
-    }
-
-    function tampilkanLoginDenganInfo(pesanInfo, pesanError, bukaKotakUrl) {
-      document.getElementById("panelCekServerAdmin").classList.add("hidden");
-      document.getElementById("panelSetupSandiAdmin").classList.add("hidden");
-      document.getElementById("panelLoginAdmin").classList.remove("hidden");
-      const info = document.getElementById("infoLoginServerAdmin");
-      if (pesanInfo) {
-        info.innerHTML = `<i class="fa-solid fa-circle-info"></i> ${pesanInfo}`;
-        info.classList.remove("hidden");
-      } else {
-        info.classList.add("hidden");
-      }
-      const err = document.getElementById("errorLoginAdmin");
-      if (pesanError) {
-        err.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${pesanError}`;
-        err.classList.remove("hidden");
-      }
-      const gasUrl = ambilGasUrlTerbaru();
-      const inpGas = document.getElementById("loginAdminGasUrl");
-      if (inpGas && gasUrl && !inpGas.value) inpGas.value = gasUrl;
-      if (bukaKotakUrl) document.getElementById("boxGasUrlLogin").classList.remove("hidden");
-    }
-
-    async function tampilkanPanelAuthYangSesuai() {
+    function tampilkanPanelAuthYangSesuai() {
       const authLocal = localStorage.getItem(ADMIN_AUTH_KEY);
       const panelSetup = document.getElementById("panelSetupSandiAdmin");
       const panelLogin = document.getElementById("panelLoginAdmin");
-      const panelCek = document.getElementById("panelCekServerAdmin");
       const errLogin = document.getElementById("errorLoginAdmin");
       const btnLogin = document.getElementById("btnLoginAdmin");
 
       if (authLocal) {
-        panelCek.classList.add("hidden");
         panelSetup.classList.add("hidden");
         panelLogin.classList.remove("hidden");
         const sisaLock = cekLockoutLokal();
         if (sisaLock > 0) {
           mulaiCountdownLockout(errLogin, btnLogin, sisaLock);
         }
-        return;
-      }
-
-      // Belum ada data sandi di perangkat ini (mis. admin dibuka dari perangkat/browser baru).
-      // Jangan langsung minta membuat sandi: periksa dulu apakah sandi sudah ada di server.
-      const gasUrl = ambilGasUrlTerbaru();
-      if (!gasUrl) {
-        panelLogin.classList.add("hidden");
-        panelSetup.classList.remove("hidden");
-        return;
-      }
-
-      panelLogin.classList.add("hidden");
-      panelSetup.classList.add("hidden");
-      panelCek.classList.remove("hidden");
-
-      const terdaftar = await cekSandiAdminTerdaftarDiServer(gasUrl);
-      if (terdaftar === true) {
-        tampilkanLoginDenganInfo("Sandi admin sudah diatur di server. Masukkan sandi admin yang sama seperti di perangkat sebelumnya.", "", false);
-      } else if (terdaftar === false) {
-        panelCek.classList.add("hidden");
-        panelLogin.classList.add("hidden");
-        panelSetup.classList.remove("hidden");
-        const inpGas = document.getElementById("setupAdminGasUrl");
-        if (inpGas) inpGas.value = gasUrl;
       } else {
-        // Server tidak terjangkau: jangan membuat sandi baru yang bisa berbeda dengan server
-        tampilkanLoginDenganInfo("", "Server Apps Script tidak terjangkau, sehingga status sandi admin belum bisa diperiksa. Periksa koneksi internet dan URL server, lalu muat ulang halaman ini.", true);
+        panelLogin.classList.add("hidden");
+        panelSetup.classList.remove("hidden");
+        const gasUrl = ambilGasUrlTerbaru();
+        const inpGas = document.getElementById("setupAdminGasUrl");
+        if (inpGas && gasUrl) inpGas.value = gasUrl;
       }
     }
 
@@ -1287,16 +1210,6 @@
       btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Mengenkripsi Sandi...';
 
       try {
-        // Jika server sudah punya sandi admin, jangan buat sandi baru di perangkat ini
-        if (gasUrl) {
-          const sudahAda = await cekSandiAdminTerdaftarDiServer(gasUrl);
-          if (sudahAda === true) {
-            localStorage.setItem("cbt_google_script_url", gasUrl);
-            tampilkanLoginDenganInfo("Sandi admin sudah pernah diatur di server. Masuk memakai sandi yang sama (untuk mengganti sandi, gunakan menu Ubah Sandi setelah masuk).", "", false);
-            return;
-          }
-        }
-
         const salt = generateSaltHex(16);
         const iterations = 100000;
         const hash = await hashPasswordPBKDF2(p1, salt, iterations);
@@ -1313,13 +1226,6 @@
           localStorage.setItem("cbt_google_script_url", gasUrl);
           try {
             const res = await panggilServerAuthGas(gasUrl, { action: "admin_setup_password", password: p1 });
-            if (res && res.status === "error") {
-              // Server menolak (mis. sandi sudah ada): batalkan sandi lokal agar tidak berbeda dengan server
-              localStorage.removeItem(ADMIN_AUTH_KEY);
-              errEl.textContent = res.message || "Server menolak pengaturan sandi.";
-              errEl.classList.remove("hidden");
-              return;
-            }
             if (res && res.sessionToken) {
               sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
             }
@@ -1362,21 +1268,16 @@
 
       btn.disabled = true;
       btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Memverifikasi...';
-      const pemicuLambat = setTimeout(() => {
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Server lambat merespons, mohon tunggu...';
-      }, 6000);
 
       try {
         const gasUrl = customGasUrl || ambilGasUrlTerbaru();
         let serverVerified = false;
         let serverNotConfigured = true;
-        let serverGagalDihubungi = false;
-        let serverTimeout = false;
 
         // 1. Coba verifikasi ke server Google Apps Script jika URL tersedia
         if (gasUrl) {
           try {
-            const res = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass }, 25000);
+            const res = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass });
             if (res.status === "success") {
               serverVerified = true;
               serverNotConfigured = false;
@@ -1400,10 +1301,8 @@
               return;
             }
           } catch (netErr) {
-            // Jika offline / server tidak merespons, lanjut cek hash lokal PBKDF2 (bila ada)
-            serverGagalDihubungi = true;
-            serverTimeout = Boolean(netErr && netErr.message === "TIMEOUT");
-            console.warn("Verifikasi server gagal, mencoba verifikasi PBKDF2 lokal:", netErr);
+            // Jika offline / tidak ada koneksi internet, lanjut cek hash lokal PBKDF2
+            console.warn("Verifikasi server offline, menggunakan verifikasi PBKDF2 lokal:", netErr);
           }
         }
 
@@ -1411,11 +1310,7 @@
         if (!serverVerified && serverNotConfigured) {
           const authRaw = localStorage.getItem(ADMIN_AUTH_KEY);
           if (!authRaw) {
-            errEl.textContent = serverTimeout
-              ? "Server Apps Script tidak merespons dalam 25 detik. Coba lagi beberapa saat lagi (server mungkin sedang sibuk)."
-              : serverGagalDihubungi
-                ? "Tidak dapat menghubungi server Apps Script. Periksa koneksi internet dan URL server, lalu coba lagi."
-                : "Data autentikasi lokal tidak ditemukan. Silakan hubungkan URL Server Apps Script atau lakukan setup ulang.";
+            errEl.textContent = "Data autentikasi lokal tidak ditemukan. Silakan hubungkan URL Server Apps Script atau lakukan setup ulang.";
             errEl.classList.remove("hidden");
             return;
           }
@@ -1424,9 +1319,6 @@
           if (safeEqual(candidateHash, auth.hash)) {
             localStorage.removeItem(ADMIN_LOCKOUT_KEY);
             bukaDashboardAdmin();
-            if (serverGagalDihubungi && gasUrl) {
-              alert("Server Apps Script tidak merespons, jadi Anda masuk dengan verifikasi lokal.\n\nSinkron Cloud baru bisa dipakai setelah server normal kembali. Kunci portal lalu login ulang saat itu.");
-            }
             return;
           } else {
             const st = catatGagalLoginLokal();
@@ -1458,7 +1350,6 @@
           bukaDashboardAdmin();
         }
       } finally {
-        clearTimeout(pemicuLambat);
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-unlock-keyhole text-yellow-300"></i> Buka Portal Admin';
       }
