@@ -1323,7 +1323,7 @@
       }
 
       const pinResmiSekolah = (dbSekolah.pinPengawas || "32OKU").trim().toUpperCase();
-      const pinMasterValid = (pin === pinResmiSekolah || pin === "32OKU" || pin === "ADMIN32");
+      const pinMasterValid = (pin === pinResmiSekolah);
 
       if (pinMasterValid) {
         const uidBuka = idUjianOtorisasi;
