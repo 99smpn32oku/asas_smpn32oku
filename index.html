@@ -652,11 +652,19 @@
 
     // ID Browser Unik & Sidik Jari Perangkat Fisik (Konsisten Lintas Browser / Incognito)
     function ambilDeviceIdLokal() {
-      let id = localStorage.getItem("cbt_unique_device_id");
+      // ID acak per-browser disimpan di localStorage DAN cookie (redundan) agar tidak ikut hilang
+      // hanya karena "hapus cache"/"hapus cookie" saja. Mode samaran / hapus seluruh data situs tetap membuat ID baru.
+      let id = null;
+      try { id = localStorage.getItem("cbt_unique_device_id"); } catch (e) {}
+      if (!id) {
+        const m = document.cookie.match(/(?:^|;\s*)cbt_did=([^;]+)/);
+        if (m) id = decodeURIComponent(m[1]);
+      }
       if (!id) {
         id = "dev_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
-        localStorage.setItem("cbt_unique_device_id", id);
       }
+      try { localStorage.setItem("cbt_unique_device_id", id); } catch (e) {}
+      try { document.cookie = "cbt_did=" + encodeURIComponent(id) + "; max-age=31536000; path=/; SameSite=Lax"; } catch (e) {}
       return id;
     }
 
@@ -1275,7 +1283,29 @@
 
     let idUjianOtorisasi = null;
 
-    function renderPesanPerangkatTerkunci(idUjian, namaTerkunci, noTerkunci) {
+    function renderPesanPerangkatTerkunci(idUjian, namaTerkunci, noTerkunci, ambigu) {
+      if (ambigu) {
+        return `
+        <div class="space-y-1.5 text-left p-1">
+          <div class="font-bold text-amber-700 flex items-center gap-1.5 text-xs">
+            <i class="fa-solid fa-mobile-screen-button text-amber-600 text-sm"></i>
+            <span>PERANGKAT PERLU DIVERIFIKASI PENGAWAS</span>
+          </div>
+          <p class="text-[11px] text-amber-900 leading-relaxed">
+            HP ini bermodel/berspesifikasi sama dengan HP yang sudah terikat pada ujian <b>${paketSoalAktif.mapel}</b> atas nama <b>${namaTerkunci} (${noTerkunci})</b>.
+          </p>
+          <p class="text-[10px] text-slate-600 leading-tight">
+            Jika ini memang HP milik Anda sendiri (bukan milik ${namaTerkunci}), panggil pengawas untuk memverifikasi dengan PIN.
+          </p>
+          <div class="pt-2 flex items-center justify-between border-t border-amber-200">
+            <span class="text-[10px] text-slate-500">HP berbeda, model sama?</span>
+            <button type="button" onclick="bukaModalOtorisasiPengawas('${idUjian}')" class="text-blue-700 font-bold hover:underline text-[11px] flex items-center gap-1 cursor-pointer">
+              <i class="fa-solid fa-key text-[10px]"></i> Verifikasi Pengawas
+            </button>
+          </div>
+        </div>
+      `;
+      }
       return `
         <div class="space-y-1.5 text-left p-1">
           <div class="font-bold text-red-700 flex items-center gap-1.5 text-xs">
@@ -1350,8 +1380,9 @@
         if (scriptUrl) {
           try {
             const hwId = await buatFingerprintPerangkat();
+            const devIdBuka = ambilDeviceIdLokal();
             const sep = scriptUrl.includes("?") ? "&" : "?";
-            await fetch(`${scriptUrl}${sep}action=proctor_unlock_device&ujian_id=${encodeURIComponent(uidBuka)}&hw_id=${encodeURIComponent(hwId)}&_t=${Date.now()}`, {
+            await fetch(`${scriptUrl}${sep}action=proctor_unlock_device&ujian_id=${encodeURIComponent(uidBuka)}&hw_id=${encodeURIComponent(hwId)}&device_id=${encodeURIComponent(devIdBuka)}&_t=${Date.now()}`, {
               cache: "no-store"
             });
           } catch (e) {}
@@ -1606,16 +1637,21 @@
               noPeserta: hasilCek.lockedNo || "-",
               nama: hasilCek.lockedNama || "Peserta Lain"
             };
-            localStorage.setItem(keyDevice, JSON.stringify({
-              noPeserta: infoKunciPerangkatServer.noPeserta,
-              nama: infoKunciPerangkatServer.nama,
-              status: "locked_server",
-              waktu: new Date().toISOString()
-            }));
+            // Kunci lokal permanen hanya untuk kecocokan pasti (browser yang sama). Kasus "ambigu"
+            // (HP kembar) tidak disimpan agar tidak menempel pada HP yang tidak bersalah.
+            if (!hasilCek.ambiguous) {
+              localStorage.setItem(keyDevice, JSON.stringify({
+                noPeserta: infoKunciPerangkatServer.noPeserta,
+                nama: infoKunciPerangkatServer.nama,
+                status: "locked_server",
+                waktu: new Date().toISOString()
+              }));
+            }
             errDiv.innerHTML = renderPesanPerangkatTerkunci(
               ujianIdCek,
               infoKunciPerangkatServer.nama,
-              infoKunciPerangkatServer.noPeserta
+              infoKunciPerangkatServer.noPeserta,
+              !!hasilCek.ambiguous
             );
             errDiv.classList.remove("hidden");
             return;

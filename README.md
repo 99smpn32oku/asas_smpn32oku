@@ -95,7 +95,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 3. Isi data (soal, jadwal, daftar siswa), lalu tekan **Sinkron Cloud**.
 
 ### Memperbarui aplikasi setelah deploy
-`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v14`; naikkan menjadi `v15`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
+`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v15`; naikkan menjadi `v16`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
 
 ---
 
@@ -159,7 +159,12 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 ### Cara kerja kunci perangkat (server + HP)
 Ikatan peserta ↔ perangkat disimpan **di server** (database cloud: `activeSessions` dan `activeDevices`) **dan** di `localStorage` HP. Pengecekan dilakukan saat murid memasukkan nomor peserta (`cek_status_peserta`) dan saat menekan **Mulai** (`claim_session`). Urutan penolakan di server (`Code.gs`):
 
-1. **Perangkat sudah terikat peserta lain** (`device_locked`): dikenali dari sidik jari perangkat (`hw_id`: resolusi layar, GPU/WebGL, kanvas, dll.), sehingga ganti browser atau mode incognito di HP yang sama tetap terdeteksi.
+1. **Perangkat sudah terikat peserta lain** (`device_locked`): HP dikenali dari dua sinyal, yaitu **ID acak per-browser** (`device_id`, disimpan di `localStorage` + cookie) dan **sidik jari perangkat** (`hw_id`: layar, GPU/WebGL, kanvas, dll.). Ikatan disimpan per pasangan `(hw_id, device_id)` sehingga HP bermodel sama tidak saling menimpa:
+   - **Browser yang sama persis** (device_id sama) mencoba nomor peserta lain → **ditolak keras**. Ini kasus pelaku yang mengganti nomor.
+   - **HP sama (hw_id sama) tetapi browser berbeda** dan nomornya milik peserta lain → kasus **ambigu** (HP kembar bermodel sama, atau data browser dibersihkan/mode samaran). Penanganannya diatur saklar **Toleransi HP Bermodel Sama** di `admin.html` (tab Data Siswa):
+     - **Nonaktif (default, lebih ketat):** muncul layar *"Perangkat perlu diverifikasi pengawas"*; pengawas memasukkan PIN sekali. Ikatan peserta lain tidak dihapus.
+     - **Aktif:** HP kembar langsung diizinkan. Gunakan bila banyak murid memakai HP yang sama persis.
+   - Peserta yang kembali ke HP-nya sendiri (termasuk setelah data browser dibersihkan) selalu diizinkan.
 2. **Nomor didiskualifikasi** atau **sudah mengumpulkan** menurut status sesi di cloud (`blocked`).
 3. **Nomor sudah ada di sheet nilai** mapel tersebut (`blocked`), sebagai sumber paling andal.
 4. **Nomor sedang aktif di perangkat lain** (`session_in_use`), untuk mencegah sabotase nomor teman.
@@ -183,8 +188,7 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
 - **PIN Pengawas** (default `32OKU`) sebaiknya **diganti** di `admin.html` sebelum ujian. Perlu diketahui:
   - Hanya PIN yang diatur sekolah yang diterima di HP (PIN cadangan `32OKU`/`ADMIN32` yang dulu tertanam di `index.html` sudah dihapus). Jika admin belum mengisi PIN, nilai bawaan `32OKU` yang berlaku.
   - PIN **ikut terkirim ke HP murid** dalam data publik (`get_public_db`) dan **diverifikasi di HP, bukan di server**. Endpoint `proctor_unlock_device` di `Code.gs` sendiri tidak meminta PIN/sandi, sehingga orang yang tahu URL Web App dan parameter-nya secara teknis dapat membuka ikatan perangkat. Jangan menyebarkan URL Web App di luar kebutuhan, dan tetap andalkan pengawasan langsung.
-- **Sidik jari perangkat bukan ID unik mutlak.** `hw_id` disusun dari karakteristik perangkat (layar, GPU, dll.). **HP dengan model dan spesifikasi sama berpotensi menghasilkan `hw_id` yang sama**, sehingga murid yang berbeda bisa salah terdeteksi sebagai *"perangkat sudah terikat peserta lain"*. Jika terjadi, pengawas/admin cukup membuka kunci perangkat. Lakukan gladi bersih dengan HP-HP yang akan dipakai sebelum ujian.
-- **Pengaman anti-timpa soal di server.** Pada `admin_push_db`, jika admin mengirim ujian dengan `daftarSoal`/`daftarEsai` kosong padahal di cloud sudah berisi, server mempertahankan soal lama (kecuali ujian bertanda `izinkanKosongkanSoal: true`). Akibatnya, **mengosongkan semua soal sebuah ujian lewat admin tidak akan terhapus di cloud** sampai flag tersebut dikirim; hapus/ganti ujian lewat penarikan data atau ubah isi soalnya, bukan dengan mengosongkannya.
+- **Sidik jari perangkat bukan ID unik mutlak.** Browser tidak dapat membaca IMEI/serial HP, jadi HP bermodel sama bisa memiliki `hw_id` yang sama. Itu sebabnya ikatan juga memakai ID acak per-browser, dan kasus ambigu ditangani lewat verifikasi pengawas atau toleransi (lihat "Kunci Perangkat & Alihkan Nilai"). Konsekuensi yang tidak bisa dihilangkan sepenuhnya: murid yang sengaja memakai **mode samaran atau menghapus seluruh data situs** pada HP yang sama akan dianggap kasus ambigu, sehingga bila toleransi diaktifkan ia bisa lolos. Pada mode default (verifikasi pengawas), pengawas dapat menolaknya setelah melihat nama peserta yang tercatat di layar.
 - **Anti-curang** berbasis deteksi browser (pindah tab/hilang fokus) dan tidak bisa mencegah kecurangan di luar perangkat (mis. membuka buku atau memakai HP lain).
 - **Sandi admin** dikirim ke Apps Script lewat HTTPS untuk diverifikasi di server. Gunakan sandi yang kuat dan unik, dan jangan membagikan URL admin kepada murid.
 - URL Web App di `config.js` bersifat publik (tertanam di frontend). Perlindungan data bergantung pada pemeriksaan sesi admin di `Code.gs`, bukan kerahasiaan URL.
@@ -227,7 +231,8 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
 | Admin terkunci 5 menit | 5x salah sandi. Tunggu hitung mundur selesai. |
 | Soal yang diedit di guru tidak muncul di HP murid | Belum **Sinkron Cloud** di `admin.html`, atau guru memakai browser/alamat berbeda dari admin sehingga `localStorage` tidak sama. |
 | Soal ujian yang DITUTUP tampil "0 Soal" di komputer admin | Penyebab lama: `index.html` menimpa `cbt_master_sekolah` dengan salinan murid yang sudah dipangkas. Sudah diperbaiki (kunci dipisah). Untuk memulihkan data yang terlanjur kosong: di `admin.html` tekan **Tarik dari Cloud** (soal di cloud tetap aman berkat anti-timpa), lalu muat ulang HP/tab murid. Di HP murid, ujian yang ditutup memang menampilkan "Soal disembunyikan". |
-| Murid ditolak: "perangkat sudah terikat peserta lain" padahal bukan curang | Sidik jari HP sama dengan HP lain (model serupa) atau HP dipakai bergantian. Buka kunci lewat PIN Pengawas atau **Reset Kunci Perangkat HP** di admin. |
+| Murid melihat "Perangkat perlu diverifikasi pengawas" | HP bermodel sama dengan HP peserta lain (atau data browser dibersihkan). Pengawas memverifikasi lewat PIN, atau Admin mengaktifkan **Toleransi HP Bermodel Sama** bila banyak HP kembar. |
+| Murid ditolak: "perangkat sudah terikat dengan peserta lain" | Browser/HP yang sama persis sudah terikat nomor lain. Bila memang HP pinjaman/shift 2, buka kunci lewat PIN Pengawas atau **Reset Kunci Perangkat HP** di admin. |
 | Murid ditolak: "nomor peserta sedang aktif di perangkat lain" | Nomor itu sudah diklaim di HP lain (HP rusak/ganti HP). Pengawas membuka kunci, atau Admin memakai **Buka Kunci / Reset Murid Ini**. |
 | Nilai murid ganda / ditolak "sudah pernah mengirimkan jawaban" | Nomor peserta tersebut sudah ada di sheet mapel itu. Hapus baris lama di sheet (dan Reset Murid Ini di admin) jika memang perlu mengulang. |
 | Sinkron gagal pada data sangat besar | Gambar jadwal/soal terlalu besar. Kecilkan ukuran gambar. |

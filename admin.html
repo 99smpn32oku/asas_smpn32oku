@@ -303,6 +303,29 @@
         </div>
       </div>
 
+      <!-- Card Kebijakan HP Kembar (model sama) -->
+      <div class="bg-sky-50 border border-sky-200 rounded-2xl p-4.5 space-y-3 shadow-sm">
+        <div class="flex items-center justify-between flex-wrap gap-3">
+          <div class="space-y-0.5">
+            <h3 class="text-xs font-bold text-sky-950 flex items-center gap-2">
+              <i class="fa-solid fa-mobile-screen text-sky-600"></i> Toleransi HP Bermodel Sama (HP Kembar)
+            </h3>
+            <p class="text-[11px] text-sky-800 max-w-2xl leading-relaxed">
+              Sidik jari perangkat dapat sama pada HP bermodel/berspesifikasi sama. Aktifkan toleransi bila banyak murid memakai HP yang sama persis, agar murid tidak salah ditolak. Nonaktif = HP yang mirip dengan HP peserta lain harus diverifikasi pengawas lewat PIN.
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="relative inline-flex items-center cursor-pointer">
+              <input type="checkbox" id="toggleToleransiHpKembar" onchange="ubahKebijakanPerangkatKembar(this.checked)" class="sr-only peer">
+              <div class="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-600"></div>
+            </label>
+          </div>
+        </div>
+        <div id="statusToleransiHpKembar" class="text-xs bg-white/80 border border-sky-100 rounded-xl p-2.5 flex items-center gap-2 font-medium">
+          <!-- Teks status dinamis -->
+        </div>
+      </div>
+
       <!-- Card Kelola Data Siswa -->
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
         
@@ -1486,6 +1509,16 @@
         renderStatusWajibNomorTerdaftar(toggleWajib.checked);
       }
 
+      // Sync kebijakan HP kembar (default: verifikasi pengawas)
+      if (!dbSekolah.kebijakanPerangkatKembar) {
+        dbSekolah.kebijakanPerangkatKembar = "pengawas";
+      }
+      const toggleKembar = document.getElementById("toggleToleransiHpKembar");
+      if (toggleKembar) {
+        toggleKembar.checked = (dbSekolah.kebijakanPerangkatKembar === "izinkan");
+        renderStatusToleransiHpKembar(toggleKembar.checked);
+      }
+
       // Sync PIN Pengawas Ruang
       if (!dbSekolah.pinPengawas) {
         dbSekolah.pinPengawas = "32OKU";
@@ -1775,6 +1808,40 @@
         `;
         box.className = "text-xs bg-white/80 border border-amber-200 rounded-xl p-2.5 flex items-start gap-2.5 font-medium";
       }
+    }
+
+    // Kebijakan HP kembar: "izinkan" (toleransi aktif) atau "pengawas" (verifikasi PIN pengawas)
+    function ubahKebijakanPerangkatKembar(isToleransi) {
+      dbSekolah.kebijakanPerangkatKembar = isToleransi ? "izinkan" : "pengawas";
+      simpanDatabaseKeStorage();
+      renderStatusToleransiHpKembar(isToleransi);
+    }
+
+    function renderStatusToleransiHpKembar(isToleransi) {
+      const box = document.getElementById("statusToleransiHpKembar");
+      if (!box) return;
+      if (isToleransi) {
+        box.innerHTML = `
+          <i class="fa-solid fa-circle-check text-sky-600 text-base"></i>
+          <div class="space-y-0.5">
+            <span class="text-sky-900 font-bold block">TOLERANSI AKTIF:</span>
+            <span class="text-sky-800 text-[11px] block">
+              HP bermodel sama dengan HP peserta lain tetap boleh masuk. Penguncian tetap keras bila <b>browser yang sama persis</b> mencoba memakai nomor peserta lain.
+            </span>
+          </div>
+        `;
+      } else {
+        box.innerHTML = `
+          <i class="fa-solid fa-user-shield text-amber-600 text-base"></i>
+          <div class="space-y-0.5">
+            <span class="text-amber-900 font-bold block">VERIFIKASI PENGAWAS (DEFAULT, LEBIH KETAT):</span>
+            <span class="text-amber-800 text-[11px] block">
+              HP yang mirip dengan HP peserta lain diminta verifikasi PIN pengawas satu kali. Cocok bila ragam model HP murid beragam; matikan opsi ini bila banyak murid memakai HP yang sama persis.
+            </span>
+          </div>
+        `;
+      }
+      box.className = "text-xs bg-white/80 border border-sky-200 rounded-xl p-2.5 flex items-start gap-2.5 font-medium";
     }
 
     // Pengaturan PIN Rahasia Pengawas Ruang
