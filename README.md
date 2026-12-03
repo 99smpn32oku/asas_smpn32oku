@@ -1,99 +1,233 @@
 # CBT SMP Online (PWA - Multi-Mata Pelajaran & Tata Usaha)
 
-Aplikasi ujian sekolah online untuk SMP berbasis **Progressive Web App (PWA)** yang disesuaikan dengan alur kerja nyata di sekolah: dikelola terpusat oleh **Staff Tata Usaha (Admin)**, dilengkapi jadwal ujian resmi berkas kepala sekolah, kontrol buka/tutup ujian untuk mencegah kebocoran/tebakan token, serta integrasi langsung ke **Google Sheets**.
+Aplikasi ujian sekolah online untuk **SMP Negeri 32 OKU** berbasis **Progressive Web App (PWA)**. Aplikasi ini berjalan **sepenuhnya di sisi browser** (HTML/JS statis), di-*hosting* di **GitHub Pages** (atau hosting statis lain), dengan **Google Apps Script + Google Sheets** sebagai server/database cloud.
+
+Dikelola terpusat oleh **Staff Tata Usaha (Admin)**, dilengkapi jadwal ujian resmi berkas kepala sekolah, kontrol buka/tutup ujian untuk mencegah kebocoran soal/token, serta rekap nilai otomatis ke Google Sheets.
+
+---
+
+## 🏗️ Arsitektur (Cloud)
+
+```
+┌──────────────────────┐   Sinkron Cloud (POST, butuh sesi admin)   ┌────────────────────────────┐
+│ Laptop Admin TU      │ ─────────────────────────────────────────▶ │ Google Apps Script (Web App)│
+│ admin.html + guru.html│ ◀───────────────────────────────────────── │  Code.gs                    │
+│ (data kerja di        │      Tarik data (admin_pull_db)            │                             │
+│  localStorage browser)│                                            │  Google Spreadsheet         │
+└──────────────────────┘                                            │  ├─ Sheet per mapel (nilai) │
+                                                                     │  └─ Sheet tersembunyi       │
+┌──────────────────────┐   GET get_public_db tiap 15 detik          │     __CBT_CLOUD_DB__ (DB)   │
+│ HP Murid             │ ◀───────────────────────────────────────── │  ScriptProperties (sandi    │
+│ index.html (PWA)     │ ─────────────────────────────────────────▶ │  admin & sesi)              │
+└──────────────────────┘   POST jawaban + GET mark_status           └────────────────────────────┘
+        ▲
+        │ dibuka lewat URL GitHub Pages (hosting statis: admin/guru/index/config.js/sw.js)
+```
+
+Poin penting:
+
+- **Database ujian di cloud** (paket soal, jadwal, daftar siswa, status buka/tutup, pengaturan) disimpan sebagai JSON di **sheet tersembunyi `__CBT_CLOUD_DB__`** pada spreadsheet yang sama dengan rekap nilai. *Jangan hapus atau menyunting sheet ini secara manual.*
+- **Sandi admin server** disimpan di `PropertiesService` (ScriptProperties) Apps Script, bukan di spreadsheet dan bukan di HTML.
+- **Ikatan sesi & perangkat peserta** (`activeSessions`, `activeDevices`) dan status selesai/diskualifikasi juga disimpan di database cloud tersebut.
+- **Data kerja Admin & Guru** tersimpan di `localStorage` browser. Karena `localStorage` terikat per-browser dan per-alamat (domain), **admin.html dan guru.html harus dibuka di browser dan domain yang sama** (mis. keduanya dari alamat GitHub Pages yang sama di laptop TU). Setelah mengubah soal di `guru.html`, tekan **Sinkron Cloud** di `admin.html` agar perubahan sampai ke HP murid.
+- **Penyimpanan browser dipisah per peran.** Data kerja Admin/Guru memakai kunci `cbt_master_sekolah`, sedangkan `index.html` menyimpan salinan data murid di kunci terpisah `cbt_public_db_murid` (dan `cbt_jadwal_gambar_murid`). Hal ini penting karena salinan untuk murid sudah **dipangkas server** (soal dan token ujian berstatus DITUTUP dikosongkan). Dengan kunci terpisah, membuka `index.html` di browser yang sama dengan admin tidak lagi menimpa soal milik admin menjadi "0 Soal".
+- **Murid hanya membaca** data dari cloud. Soal, esai, dan token untuk ujian berstatus **DITUTUP** otomatis disembunyikan oleh server (`Code.gs`) sebelum dikirim ke HP murid.
 
 ---
 
 ## 📁 Struktur Berkas Proyek
 
 ```
-cbt-smp-pwa/
-├── admin.html                    # PORTAL ADMIN TATA USAHA (Kelola Semua Mapel, Semua Kelas, & Jadwal)
+asas_smpn32oku/
+├── admin.html                    # PORTAL ADMIN TATA USAHA (Kelola Semua Mapel, Semua Kelas, Jadwal, Sinkron Cloud)
 ├── index.html                    # PORTAL SISWA & CBT RUNNER (Lobby Mapel, Jadwal Gambar, Ujian Murid)
 ├── guru.html                     # EDITOR SOAL (PG Biasa, PG Kompleks, Menjodohkan, Esai, Rumus/Gambar)
+├── config.js                     # URL Web App Google Apps Script sekolah (agar semua HP murid otomatis terhubung)
 ├── manifest.json                 # PWA Manifest (Add to Home Screen di Android & iPhone)
-├── sw.js                         # Service Worker PWA (Offline-first & Hemat Kuota)
-├── sample-soal.json              # Bank Soal Contoh Siap Pakai
+├── sw.js                         # Service Worker PWA (cache-first untuk index.html, config.js, manifest, CDN)
+├── logo.png                      # Logo sekolah (header portal & ikon PWA)
+├── jadwal.png                    # Contoh gambar jadwal ujian (opsional; jadwal sebenarnya diunggah lewat admin.html)
+├── sample-soal.json              # Bank Soal Contoh Siap Pakai (impor lewat guru.html)
 └── google-apps-script/
-    ├── Code.gs                   # Backend Script Penerima Jawaban Otomatis ke Google Sheets
-    └── PANDUAN_SETUP.md          # Panduan 3 Langkah Mudah Pasang Script di Google Drive
+    ├── Code.gs                   # Backend Google Apps Script (terima jawaban, database cloud, autentikasi admin)
+    └── PANDUAN_SETUP.md          # Panduan pasang script di Google Spreadsheet
 ```
 
 ---
 
-## 🏫 Alur Kerja Sistem Sekolah:
+## ☁️ Panduan Deploy ke Cloud (Sekali Setup)
 
-### 1. Bagi Staff Tata Usaha (Admin) — [admin.html](admin.html)
-- **Keamanan Akses Admin (Zero-Hardcode Password):**
-  - Tidak ada sandi bawaan yang di-*hardcode* di HTML. Saat pertama kali dibuka, Admin TU membuat sandi sendiri yang dienkripsi menggunakan **PBKDF2-SHA256** (100.000 iterasi + *salt* acak) dan dapat disinkronkan ke server **Google Apps Script** (`PropertiesService`).
-  - Dilengkapi **Anti-Brute-Force** (5x salah kunci otomatis 5 menit), **Auto-Lock 30 menit** jika tidak aktif, tombol **Kunci** manual, `<meta name="robots" content="noindex, nofollow">`, serta cache PWA (`sw.js`) yang tidak menyimpan halaman guru/admin.
-- **Sinkronisasi Cloud (GitHub Pages &harr; HP Murid via Google Apps Script):**
-  - Admin TU dapat menekan **Sinkron Cloud** (otomatis tersinkron saat ada perubahan) untuk menyimpan paket soal, jadwal, daftar siswa, dan status buka/tutup ujian ke Google Drive lewat `Code.gs`.
-  - Murid yang membuka portal lewat GitHub Pages otomatis menerima pembaruan setiap 15 detik / saat klik **Muat Ulang** (dengan soal & token ujian yang masih **DITUTUP** disembunyikan oleh server).
-  - Tersedia berkas `config.js` (atau generator link `?gas=...`) agar seluruh HP murid otomatis terhubung ke URL Google Apps Script sekolah.
-- **Kelola Seluruh Mata Pelajaran & Kelas:** Mengelola mata pelajaran untuk Kelas VII, VIII, IX dalam satu dasbor terpusat.
-- **Data Peserta Ujian & Whitelist Nomor Peserta (Baru):**
-  - Mengelola data seluruh siswa peserta ujian (Nomor Peserta, Nama Siswa, dan Kelas).
-  - **Impor Salin-Tempel dari Excel:** Cukup salin kolom dari Microsoft Excel atau Google Sheets lalu tempel (*paste*) langsung ke dialog impor; sistem otomatis mendeteksi kolom No Peserta, Nama, dan Kelas.
-  - **Saklar Validasi Whitelist (Default: ON):** Admin dapat mengaktifkan atau menonaktifkan validasi wajib terdaftar secara fleksibel (mode ketat vs mode simulasi bebas).
-  - **Fitur Penyelamat Sesi & Salah Nomor (Solusi Kasus Khusus):**
-    - *Buka Kunci / Reset Murid Ini:* Reset status pengerjaan atau diskualifikasi hanya untuk 1 nomor murid tertentu tanpa menghapus data murid lainnya di kelas.
-    - *Alihkan Nilai:* Jika terjadi insiden murid tidak sengaja mengerjakan memakai nomor peserta temannya, Admin TU dapat memindahkan seluruh nilai dan riwayat pengerjaan dari nomor yang keliru ke nomor peserta murid yang sebenarnya dengan 1 kali klik.
-- **Kontrol Akses Ujian (Buka / Tutup):** Admin dapat menyalakan/mematikan tombol status **DIBUKA** atau **DITUTUP** dengan 1 klik. Murid tidak bisa menebak atau masuk ujian sebelum jamnya tiba.
-- **Pengaturan Penampilan Nilai Siswa:** Admin dapat mengaktifkan atau menonaktifkan tampilan skor kepada murid setelah selesai ujian (baik secara global sekolah maupun per mata pelajaran). Jika dinonaktifkan, skor dirahasiakan dari murid namun tetap masuk ke Google Sheets pengawas.
-- **Pengaturan Penampilan Bobot / Poin Soal:** Admin dapat menampilkan atau menyembunyikan bobot nilai/poin per butir soal (misalnya badge "4 Poin", "Total Kisi: 16 Poin") di layar ujian murid, baik secara terpusat untuk semua ujian maupun override per mata pelajaran.
-- **Jadwal Ujian Resmi (Gambar Kepala Sekolah):** Cukup screenshot atau foto dokumen jadwal yang telah ditandatangani Kepala Sekolah, lalu tekan `Ctrl + V` di tab jadwal. Jadwal otomatis tampil di HP murid.
-- **Pencadangan Database (.json):** Bisa mengunduh seluruh arsip ujian sekolah dalam 1 file JSON.
+### Langkah 1 — Pasang backend Google Apps Script
+1. Buat **Google Spreadsheet** baru (mis. `Rekap Nilai Ujian SMP 2026`).
+2. Buka **Ekstensi → Apps Script**, hapus isi bawaan, lalu tempel seluruh isi [`google-apps-script/Code.gs`](google-apps-script/Code.gs). Script harus dibuat **dari dalam spreadsheet** tersebut (*container-bound*), karena `Code.gs` memakai `SpreadsheetApp.getActiveSpreadsheet()`.
+3. Klik **Terapkan → Penerapan Baru → Aplikasi Web** dengan pengaturan:
+   - **Jalankan sebagai:** *Saya*
+   - **Yang memiliki akses:** **Siapa saja (Anyone)** — wajib, agar HP murid bisa mengakses tanpa login Google.
+4. Salin **URL Web App** (`https://script.google.com/macros/s/.../exec`).
 
-### 2. Bagi Siswa (Android & iPhone) — [index.html](index.html)
-- **Lobby Siswa:** Siswa memilih kelasnya (misal: *Kelas VII A*).
-- **Tab Jadwal Resmi:** Siswa dapat melihat foto jadwal ujian resmi lengkap dengan fitur perbesar (zoom).
-- **Verifikasi Nomor Peserta & Anti-Salah Orang:**
-  - Siswa mengetikkan Nomor Peserta $\rightarrow$ Nama Lengkap otomatis terdeteksi dari database dan terkunci (*read-only*).
-  - Muncul **Kartu Konfirmasi Identitas Siswa** dengan kotak centang pernyataan wajib: *"Saya menyatakan bahwa saya adalah siswa di atas dan mengerjakan ujian ini atas nama saya sendiri."*
-  - Jika nomor tidak terdaftar atau kelasnya tidak cocok, sistem langsung menolak akses dengan peringatan yang jelas.
-- **Daftar Ujian Mata Pelajaran:**
-  - Jika **DIBUKA**: Siswa memasukkan Token ujian untuk mulai mengerjakan.
-  - Jika **DITUTUP**: Kartu berwarna merah dengan status *Akses Terkunci*, tombol dinonaktifkan sehingga siswa tidak bisa masuk sembarangan.
-- **Lembar Kerja Ujian (CBT):**
-  - **Banner Identitas Permanen di Bar Atas:** Menampilkan Nama Siswa dan No. Peserta secara mencolok di header agar pengawas ruang ujian dapat mencocokkan identitas siswa di bangku kelas.
-  - Mendukung PG Biasa, PG Kompleks (centang >1), Menjodohkan (Multiple Choice Grid dinilai mandiri per baris seperti Google Form), dan Soal Esai.
-  - Fitur anti-curang aktif (3x peringatan keluar $\rightarrow$ seketika terkunci permanen, auto-submit, & anti-bypass meskipun aplikasi ditutup paksa).
-  - Timer mundur otomatis.
-  - Tahan kuota drop / sinyal hilang (*Local Storage Cache*).
+Detail langkah dan izin akses ada di [`google-apps-script/PANDUAN_SETUP.md`](google-apps-script/PANDUAN_SETUP.md).
 
-### 3. Bagi Guru Pembuat Soal — [guru.html](guru.html)
-- **Salin / Impor Banyak Soal Sekaligus (Bulk Import):** Guru dan Staff TU dapat langsung menyalin puluhan soal dari dokumen Microsoft Word atau Google Docs dan menempelkannya (*copy-paste*). Sistem dilengkapi *smart parser* yang otomatis mendeteksi format susunan opsi (baik vertikal 1 opsi per baris, berdampingan 2x2 seperti A-B di atas dan C-D di bawah, maupun mendatar 4 opsi dalam 1 baris), nomor soal, teks pertanyaan, opsi pilihan (A, B, C, D), kunci jawaban (otomatis mendeteksi PG Biasa atau PG Kompleks jika kunci lebih dari satu, serta soal Menjodohkan), skor per butir, serta menyediakan pratinjau langsung sebelum dimasukkan ke ujian. Juga mendukung impor dari berkas/kode JSON bank soal.
-- **Editor Soal Lengkap:** PG Biasa, PG Kompleks (multi-jawaban), Menjodohkan / Multiple Choice Grid (dinilai mandiri per baris), dan Esai.
-- **Pengaturan Skor/Bobot per Soal & per Baris:** Guru dapat mengatur skor/bobot nilai untuk masing-masing butir soal atau per baris kisi secara fleksibel (default 4 poin).
-- **Dukungan Gambar:** Paste screenshot rumus/gambar (`Ctrl + V`) langsung ke soal atau opsi pilihan, dengan opsi posisi gambar di atas atau di bawah teks soal.
+> ⚠️ **Setiap kali `Code.gs` diubah**, buat versi baru lewat **Terapkan → Kelola penerapan → Edit → Versi baru → Terapkan**. Menyimpan kode saja **tidak** memperbarui Web App yang sedang berjalan. URL `/exec` tetap sama jika Anda mengedit penerapan yang ada (bukan membuat penerapan baru).
+
+### Langkah 2 — Hubungkan frontend ke backend
+Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data tersimpan di browser → `config.js`):
+
+- **Disarankan: isi [`config.js`](config.js)** lalu *commit* ke GitHub:
+  ```js
+  window.CBT_SCHOOL_CONFIG = {
+    googleScriptUrl: "https://script.google.com/macros/s/XXXXXXXX/exec"
+  };
+  ```
+  Semua HP murid yang membuka link GitHub Pages langsung terhubung tanpa setting manual.
+- **Alternatif: link `?gas=`** — di `admin.html` (tab Pengaturan Terpusat) tersedia kolom *link portal murid auto-sync* berbentuk `.../index.html?gas=<URL Apps Script>`. Saat dibuka pertama kali, URL disimpan di browser murid lalu parameter dihapus dari address bar. Link ini juga mendukung parameter `?server=`.
+
+> 🔄 Jika URL Web App berubah (membuat penerapan baru), perbarui `config.js` dan tekan **Muat Ulang** di HP murid. HP yang pernah membuka link `?gas=` menyimpan URL lama di browsernya dan harus dibuka ulang dengan link baru.
+
+### Langkah 3 — Publikasikan lewat GitHub Pages
+1. *Push* seluruh berkas ke repositori GitHub.
+2. Aktifkan **Settings → Pages** (branch `main`, folder root).
+3. Bagikan ke murid alamat `https://<akun>.github.io/<repo>/index.html`.
+4. Buka `admin.html` dari alamat GitHub Pages yang sama (atau hosting yang sama) di laptop TU. Disarankan mengganti nama `admin.html` menjadi nama rahasia (mis. `tu-panel-32oku.html`) agar murid tidak menebak alamatnya.
+
+### Langkah 4 — Buat sandi admin & sinkron pertama
+1. Buka `admin.html`. Saat pertama kali, sistem meminta **membuat sandi admin sendiri** (minimal 6 karakter). Tidak ada sandi bawaan.
+2. Isi kolom **URL Google Apps Script** pada form pembuatan sandi (atau pada kolom **Webhook URL Google Apps Script (Induk)** di tab Pengaturan, atau lewat `config.js`). Jika URL terisi, sandi otomatis didaftarkan ke server. Saat masuk dari laptop/perangkat baru, tempel URL Web App pada bagian **"Hubungkan URL Server Apps Script"** di layar login.
+3. Isi data (soal, jadwal, daftar siswa), lalu tekan **Sinkron Cloud**.
+
+### Memperbarui aplikasi setelah deploy
+`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v14`; naikkan menjadi `v15`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
 
 ---
 
-## 🚀 Cara Menjalankan Uji Coba:
+## 🏫 Alur Kerja Sistem Sekolah
 
-1. Buka [**admin.html**](file:///C:/Users/USER/.gemini/antigravity/scratch/cbt-smp-pwa/admin.html) di browser laptop Anda.
-   - Klik **"Muat Data Contoh"** untuk memuat data sekolah demo:
-     - Paket soal otomatis dibuat per jenjang: **Matematika (Kelas VII)**, **IPA (Kelas VII)**, **B. Indonesia (Kelas VII)**, dan **Matematika (Kelas VIII)**.
-     - Data murid tetap tersimpan rapi dengan rombel aslinya: Kelas VII A (Ahmad Fauzi, Siti Rahma, Budi), Kelas VII B (Fajar, Gita), dan Kelas VIII B (Hendra).
-   - Buka tab **"Data Peserta Ujian (Siswa)"**:
-     - Perhatikan saklar toggle: **"Wajibkan Nomor Peserta Terdaftar (Whitelist)"** (Default: Aktif).
-     - Perhatikan aksi **"Buka Kunci / Reset Murid Ini"** dan **"Alihkan Nilai"** di setiap baris siswa.
-2. Buka [**index.html**](file:///C:/Users/USER/.gemini/antigravity/scratch/cbt-smp-pwa/index.html) di tab baru (sebagai simulasi siswa):
-   - **Simulasi Siswa Kelas VII A:**
-     - Pilih kelas **VII A** di dropdown lobby. Paket soal **Matematika (Kelas VII)** otomatis tampil!
-     - Klik **"Masuk Ujian Sekarang"**, ketik nomor peserta `01-001` $\rightarrow$ Nama **Ahmad Fauzi** otomatis muncul dan terverifikasi untuk **Kelas VII A**.
-     - Masukkan Token `MTK-7`, centang pernyataan identitas, lalu mulai ujian.
-     - Di bar header atas ujian, tertulis: **`Ahmad Fauzi • VII A (01-001)`**.
-   - **Simulasi Siswa Kelas VII B (Soal Sama, Rombel Tetap VII B):**
-     - Pilih kelas **VII B** di dropdown lobby. Paket soal yang sama (**Matematika Kelas VII**) tetap muncul!
-     - Klik **"Masuk Ujian Sekarang"**, ketik nomor `02-001` $\rightarrow$ Nama **Fajar Hidayat** otomatis muncul dan terverifikasi untuk **Kelas VII B**.
-     - Masukkan Token `MTK-7`, mulai ujian $\rightarrow$ Di lembar ujian dan laporan Google Sheets, kelasnya **tetap tercatat Kelas VII B**, bukan tercampur aduk.
-   - **Simulasi Siswa Kelas VIII B (Anti-Salah Jenjang):**
-     - Jika siswa mengetik nomor `03-001` (milik Hendra Wijaya kelas VIII B) pada ujian Kelas VII $\rightarrow$ Sistem langsung menolak karena nomor tersebut terdaftar di jenjang Kelas VIII, bukan Kelas VII.
-   - **Simulasi Penguncian Perangkat (Anti-Joki & Anti-Sabotase Teman):**
-     - Setelah seorang murid (misal `01-001 Ahmad Fauzi`) menyelesaikan ujian Matematika di HP tersebut, coba masuk kembali ke ujian Matematika dengan nomor murid lain (`01-002`) pada HP yang sama.
-     - Sistem langsung menolak di pintu masuk: *"PERANGKAT SUDAH TERIKAT PESERTA LAIN"*.
-     - **Buka Kunci Pengawas di HP:** Pengawas ruang dapat membuka kunci perangkat dengan mengklik tombol **"Buka Kunci Pengawas"** dan memasukkan **PIN Rahasia Pengawas** (Default: `32OKU`). *Catatan: Token ujian sengaja tidak dapat digunakan agar murid tidak bisa membuka kunci sendiri.*
-     - **Buka Kunci via Admin TU:** Admin TU atau Pengawas Ruang cukup menekan tombol **"Reset Kunci Perangkat HP"** di `admin.html` (tersedia di tab Pengaturan dan tab Data Siswa) untuk membebaskan ikatan seluruh HP tanpa menghapus hasil ujian murid.
-     - Jalur keluar sengaja curang diblokir secara otomatis sehingga tidak dapat digunakan untuk menyabotase akun teman.
+### 1. Bagi Staff Tata Usaha (Admin) — [admin.html](admin.html)
+- **Keamanan Akses Admin (Zero-Hardcode Password):**
+  - Tidak ada sandi bawaan di HTML. Saat pertama kali dibuka, Admin TU membuat sandi sendiri. Di browser, sandi diverifikasi memakai hash **PBKDF2-SHA256** (100.000 iterasi + *salt* acak). Jika terhubung ke cloud, sandi juga didaftarkan ke server Google Apps Script dan disimpan di `PropertiesService` sebagai hash **SHA-256 dengan salt** (bukan PBKDF2).
+  - Login memprioritaskan verifikasi server; jika server tidak terjangkau (offline), aplikasi memakai verifikasi lokal PBKDF2.
+  - **Anti-Brute-Force:** 5x salah → akses dikunci 5 menit (dihitung di server, serta di browser untuk verifikasi lokal).
+  - **Sesi admin ke server** berupa token yang berlaku 6 jam; aksi sensitif (sinkron, tarik data, alihkan nilai, cek status pengerjaan) menolak permintaan tanpa sesi/sandi valid.
+  - **Auto-Lock 30 menit** jika tidak aktif, tombol **Kunci** manual, `<meta name="robots" content="noindex, nofollow">`, dan Service Worker tidak menyimpan halaman admin/guru.
+- **Sinkronisasi Cloud (GitHub Pages ↔ HP Murid via Google Apps Script):**
+  - **Sinkron Cloud** menyimpan paket soal, jadwal, daftar siswa, dan status buka/tutup ujian ke cloud. Sinkron juga berjalan **otomatis (debounce)** setiap ada perubahan di admin, selama URL Apps Script sudah terpasang.
+  - HP murid menarik pembaruan **otomatis setiap 15 detik** (saat murid belum/tidak sedang ujian) atau saat menekan **Muat Ulang**.
+  - Saat HP murid menarik data publik, server juga **menggabungkan isi sheet nilai** ke status sesi, sehingga nomor yang sudah tercatat di Google Sheets otomatis dianggap selesai (diskualifikasi dikenali dari kolom Status Kecurangan).
+  - Saat admin mendorong data, server **menggabungkan** status sesi (`submitted` & `disqualified`) agar murid yang baru selesai tidak tertimpa data lama dari admin. Aksi **Reset Seluruh Sesi Peserta** memakai mode *force replace* sehingga seluruh HP murid ikut ter-reset.
+- **Kelola Seluruh Mata Pelajaran & Kelas:** Mengelola mapel Kelas VII, VIII, IX dalam satu dasbor terpusat.
+- **Data Peserta Ujian & Whitelist Nomor Peserta:**
+  - Kelola data siswa (Nomor Peserta, Nama, Kelas).
+  - **Impor Salin-Tempel dari Excel/Google Sheets:** sistem mendeteksi kolom No Peserta, Nama, dan Kelas otomatis.
+  - **Saklar Validasi Whitelist (Default: ON):** mode ketat (wajib terdaftar) atau mode simulasi bebas.
+  - **Penyelamat Sesi & Salah Nomor:**
+    - *Buka Kunci / Reset Murid Ini:* reset status pengerjaan atau diskualifikasi untuk 1 nomor peserta saja.
+    - *Alihkan Nilai:* memindahkan nilai dan riwayat dari nomor yang keliru ke nomor peserta yang benar. Prosesnya berjalan di server dan **memperbarui baris di Google Sheets**.
+- **Kontrol Akses Ujian (Buka / Tutup):** 1 klik untuk **DIBUKA** / **DITUTUP**. Selama ditutup, soal dan token tidak dikirim ke HP murid.
+- **Pengaturan Tampilan Nilai & Bobot:** tampil/sembunyikan skor setelah ujian dan bobot poin per soal, baik global maupun per mata pelajaran. Skor yang disembunyikan tetap masuk ke Google Sheets.
+- **Jadwal Ujian Resmi (Gambar Kepala Sekolah):** screenshot/foto jadwal bertanda tangan Kepala Sekolah, lalu `Ctrl + V` di tab jadwal. Setelah **Sinkron Cloud**, jadwal tampil di HP murid. *(Gambar disimpan sebagai data di database cloud; gunakan gambar yang tidak terlalu besar agar sinkron tetap cepat.)*
+- **Pencadangan Database (.json):** unduh seluruh arsip ujian dalam 1 file JSON. Disarankan rutin mencadangkan sebelum hari ujian.
+- **Status Pengerjaan Real-time:** admin dapat menarik status "sudah mengumpulkan / diskualifikasi" langsung dari Google Sheets sebagai sumber data paling andal.
+
+### 2. Bagi Siswa (Android & iPhone) — [index.html](index.html)
+- **Lobby Siswa:** murid memilih kelas (mis. *Kelas VII A*).
+- **Tab Jadwal Resmi:** foto jadwal ujian dengan fitur perbesar (zoom).
+- **Verifikasi Nomor Peserta & Anti-Salah Orang:**
+  - Murid mengetik Nomor Peserta → Nama Lengkap otomatis terdeteksi dan terkunci (*read-only*).
+  - Muncul kartu konfirmasi identitas dengan kotak centang pernyataan mengerjakan atas nama sendiri.
+  - Nomor tidak terdaftar atau kelas/jenjang tidak cocok → akses ditolak.
+- **Daftar Ujian Mata Pelajaran:**
+  - **DIBUKA:** murid memasukkan Token untuk mulai.
+  - **DITUTUP:** kartu merah *Akses Terkunci*, tombol nonaktif.
+- **Lembar Kerja Ujian (CBT):**
+  - Banner identitas permanen (Nama + No. Peserta) di bar atas agar pengawas dapat mencocokkan identitas.
+  - Mendukung PG Biasa, PG Kompleks (>1 jawaban), Menjodohkan (grid dinilai per baris), dan Esai.
+  - **Anti-curang:** berpindah tab / aplikasi kehilangan fokus dihitung sebagai pelanggaran; **pelanggaran ke-3** → ujian terkunci permanen dan dikumpulkan otomatis (status diskualifikasi dikirim ke cloud).
+  - Timer mundur otomatis.
+  - Progres dan jawaban tersimpan di `localStorage` HP sehingga tahan sinyal putus/kuota habis.
+- **Pengiriman Jawaban:** jawaban dikirim ke Google Apps Script dan masuk ke **sheet per mata pelajaran** di spreadsheet (header dibuat otomatis, termasuk rincian jawaban per soal dan kolom esai). Server menolak pengiriman ganda untuk nomor peserta yang sama pada mapel yang sama. Kolom *Nilai Esai* diisi manual oleh guru dan *Total Nilai* dihitung otomatis lewat rumus.
+
+### 3. Bagi Guru Pembuat Soal — [guru.html](guru.html)
+- **Impor Banyak Soal (Bulk Import):** salin soal dari Word/Google Docs lalu tempel. *Smart parser* mengenali susunan opsi (vertikal, 2x2, atau 4 opsi sebaris), nomor soal, kunci jawaban (PG Biasa / PG Kompleks / Menjodohkan), skor per butir, dan menampilkan pratinjau sebelum dimasukkan. Mendukung juga impor kode/berkas JSON bank soal (contoh: `sample-soal.json`).
+- **Editor Soal Lengkap:** PG Biasa, PG Kompleks, Menjodohkan, dan Esai.
+- **Skor/Bobot per Soal & per Baris Kisi** (default 4 poin).
+- **Dukungan Gambar:** `Ctrl + V` untuk rumus/gambar di soal atau opsi, posisi gambar atas/bawah teks soal.
+- **Catatan alur cloud:** `guru.html` menyimpan hasil kerja ke `localStorage` browser yang sama dengan admin. `guru.html` **tidak mengirim langsung ke cloud**; setelah guru menyimpan/menerbitkan soal, Admin TU menekan **Sinkron Cloud** di `admin.html`. Bila guru bekerja di perangkat lain, ekspor soal sebagai JSON lalu impor di perangkat Admin.
+
+---
+
+## 🔒 Kunci Perangkat & Alihkan Nilai
+
+### Cara kerja kunci perangkat (server + HP)
+Ikatan peserta ↔ perangkat disimpan **di server** (database cloud: `activeSessions` dan `activeDevices`) **dan** di `localStorage` HP. Pengecekan dilakukan saat murid memasukkan nomor peserta (`cek_status_peserta`) dan saat menekan **Mulai** (`claim_session`). Urutan penolakan di server (`Code.gs`):
+
+1. **Perangkat sudah terikat peserta lain** (`device_locked`): dikenali dari sidik jari perangkat (`hw_id`: resolusi layar, GPU/WebGL, kanvas, dll.), sehingga ganti browser atau mode incognito di HP yang sama tetap terdeteksi.
+2. **Nomor didiskualifikasi** atau **sudah mengumpulkan** menurut status sesi di cloud (`blocked`).
+3. **Nomor sudah ada di sheet nilai** mapel tersebut (`blocked`), sebagai sumber paling andal.
+4. **Nomor sedang aktif di perangkat lain** (`session_in_use`), untuk mencegah sabotase nomor teman.
+
+Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci lokal.
+
+### Skenario Alihkan Nilai (telah diuji berhasil di GitHub Pages)
+1. Pelaku mengerjakan ujian di HP-nya memakai nomor peserta **korban**. Nilai tercatat di Google Sheets atas nomor korban, dan HP pelaku terikat ke nomor korban.
+2. Admin TU membuka **Data Peserta Ujian**, memilih nomor korban, lalu **Alihkan Nilai** ke nomor **pelaku** yang sebenarnya.
+3. Server memindahkan baris nilai di sheet, membebaskan nomor korban, dan **mengalihkan ikatan sesi serta perangkat dari nomor korban ke nomor pelaku**. Server juga mencatat `lastTransfer` dan menaikkan `statusSesiRev`.
+4. Hasilnya: korban dapat mengerjakan ulang dengan nomornya sendiri, sedangkan HP pelaku tetap terkunci ke nomor pelaku dan tidak dapat dipakai masuk dengan nomor peserta lain. HP lain menerima perubahan ini lewat penarikan data cloud (± 15 detik) atau saat dicek server.
+
+### Buka kunci
+- **Pengawas di HP:** tombol **Buka Kunci Pengawas** + PIN Pengawas. Setelah PIN benar, HP memanggil `proctor_unlock_device` untuk menghapus ikatan perangkat itu di server.
+- **Admin TU:** **Reset Kunci Perangkat HP** (tanpa menghapus nilai) atau **Reset Seluruh Sesi Peserta** (menghapus seluruh `activeSessions`/`activeDevices` dan status sesi).
+
+---
+
+## 🔐 Catatan Keamanan & Operasional
+
+- **PIN Pengawas** (default `32OKU`) sebaiknya **diganti** di `admin.html` sebelum ujian. Perlu diketahui:
+  - Hanya PIN yang diatur sekolah yang diterima di HP (PIN cadangan `32OKU`/`ADMIN32` yang dulu tertanam di `index.html` sudah dihapus). Jika admin belum mengisi PIN, nilai bawaan `32OKU` yang berlaku.
+  - PIN **ikut terkirim ke HP murid** dalam data publik (`get_public_db`) dan **diverifikasi di HP, bukan di server**. Endpoint `proctor_unlock_device` di `Code.gs` sendiri tidak meminta PIN/sandi, sehingga orang yang tahu URL Web App dan parameter-nya secara teknis dapat membuka ikatan perangkat. Jangan menyebarkan URL Web App di luar kebutuhan, dan tetap andalkan pengawasan langsung.
+- **Sidik jari perangkat bukan ID unik mutlak.** `hw_id` disusun dari karakteristik perangkat (layar, GPU, dll.). **HP dengan model dan spesifikasi sama berpotensi menghasilkan `hw_id` yang sama**, sehingga murid yang berbeda bisa salah terdeteksi sebagai *"perangkat sudah terikat peserta lain"*. Jika terjadi, pengawas/admin cukup membuka kunci perangkat. Lakukan gladi bersih dengan HP-HP yang akan dipakai sebelum ujian.
+- **Pengaman anti-timpa soal di server.** Pada `admin_push_db`, jika admin mengirim ujian dengan `daftarSoal`/`daftarEsai` kosong padahal di cloud sudah berisi, server mempertahankan soal lama (kecuali ujian bertanda `izinkanKosongkanSoal: true`). Akibatnya, **mengosongkan semua soal sebuah ujian lewat admin tidak akan terhapus di cloud** sampai flag tersebut dikirim; hapus/ganti ujian lewat penarikan data atau ubah isi soalnya, bukan dengan mengosongkannya.
+- **Anti-curang** berbasis deteksi browser (pindah tab/hilang fokus) dan tidak bisa mencegah kecurangan di luar perangkat (mis. membuka buku atau memakai HP lain).
+- **Sandi admin** dikirim ke Apps Script lewat HTTPS untuk diverifikasi di server. Gunakan sandi yang kuat dan unik, dan jangan membagikan URL admin kepada murid.
+- URL Web App di `config.js` bersifat publik (tertanam di frontend). Perlindungan data bergantung pada pemeriksaan sesi admin di `Code.gs`, bukan kerahasiaan URL.
+- **Kuota & batas Google:** Apps Script memiliki kuota harian dan batas eksekusi bersamaan. Skrip memakai `LockService` (maks. tunggu 30 detik) agar pengiriman serentak tidak bertabrakan. Untuk ujian dengan banyak murid mengumpulkan di waktu yang sama, lakukan **uji beban/gladi bersih** terlebih dahulu.
+
+---
+
+## 🚀 Cara Menjalankan Uji Coba
+
+> Gunakan alamat GitHub Pages (atau hosting statis/`localhost`) untuk uji coba. Membuka berkas langsung lewat `file://` dapat membuat Service Worker dan sebagian fitur tidak berfungsi, dan `localStorage` tidak dibagi antar-alamat berbeda. Jika backend belum dipasang, aplikasi tetap bisa dicoba secara lokal (tanpa sinkron cloud & tanpa rekap ke Sheets).
+
+1. Buka **admin.html**, buat sandi admin, lalu klik **"Muat Data Contoh"**:
+   - Paket soal contoh: **Matematika (Kelas VII)**, **IPA (Kelas VII)**, **B. Indonesia (Kelas VII)**, **Matematika (Kelas VIII)**.
+   - Murid contoh: Kelas VII A (Ahmad Fauzi `01-001`, Aisyah Putri Rahma `01-002`, dst.), Kelas VII B (Fajar Hidayat `02-001`, Gita Permata `02-002`), Kelas VIII B (Hendra Wijaya `03-001`).
+   - Tekan **Sinkron Cloud** agar data contoh tampil di HP/tab murid.
+   - Buka tab **"Data Peserta Ujian (Siswa)"**: perhatikan saklar **Whitelist** (default aktif), aksi **Buka Kunci / Reset Murid Ini**, dan **Alihkan Nilai**.
+2. Buka **index.html** di tab/HP lain (simulasi siswa):
+   - **Kelas VII A:** pilih kelas VII A → paket **Matematika (Kelas VII)** tampil → **Masuk Ujian Sekarang** → nomor `01-001` → nama **Ahmad Fauzi** muncul → token `MTK-7` → centang pernyataan → mulai. Header ujian menampilkan **`Ahmad Fauzi • VII A (01-001)`**.
+   - **Kelas VII B:** paket yang sama tetap muncul; nomor `02-001` → **Fajar Hidayat** (VII B). Di lembar ujian dan Google Sheets kelas tercatat **VII B**.
+   - **Anti-Salah Jenjang:** nomor `03-001` (Hendra, VIII B) ditolak pada ujian Kelas VII.
+   - **Penguncian Perangkat:** setelah `01-001` selesai di sebuah HP, memasukkan nomor lain (`01-002`) pada HP yang sama ditolak: *"PERANGKAT SUDAH TERIKAT PESERTA LAIN"*.
+     - **Buka kunci oleh pengawas:** klik **"Buka Kunci Pengawas"** di HP lalu masukkan PIN Pengawas (default `32OKU`). Token ujian sengaja tidak bisa dipakai untuk membuka kunci.
+     - **Buka kunci oleh Admin TU:** tombol **"Reset Kunci Perangkat HP"** di `admin.html` (tab Pengaturan dan tab Data Siswa).
+3. Cek spreadsheet: sheet baru per mata pelajaran muncul otomatis berisi nilai murid yang sudah mengumpulkan.
+4. Sebelum hari ujian sebenarnya, gunakan **Reset Seluruh Sesi Peserta** di `admin.html` untuk membersihkan status simulasi (sesi, pelanggaran, diskualifikasi, kunci perangkat). Hapus juga baris uji coba di sheet nilai agar tidak terbaca sebagai "sudah mengumpulkan".
+
+---
+
+## 🛠️ Pemecahan Masalah
+
+| Gejala | Kemungkinan penyebab & solusi |
+|---|---|
+| HP murid tidak menerima soal / "Database Cloud belum diisi" | URL Apps Script belum terpasang (`config.js` / link `?gas=`), atau Admin belum menekan **Sinkron Cloud**. Cek juga akses Web App sudah **Anyone**. |
+| Ujian muncul tetapi soal kosong / terkunci | Status ujian masih **DITUTUP**. Ubah ke **DIBUKA** lalu Sinkron Cloud. |
+| Perubahan kode/`config.js` tidak muncul di HP murid | Cache Service Worker. Naikkan `CACHE_NAME` di `sw.js`, lalu muat ulang (atau hapus data situs di HP). |
+| Perubahan `Code.gs` tidak berlaku | Buat **versi baru** pada penerapan Web App (Terapkan → Kelola penerapan → Edit → Versi baru). |
+| Admin "sesi tidak valid / kedaluwarsa" | Sesi server berlaku 6 jam atau sandi berubah. Kunci lalu login ulang. |
+| Admin terkunci 5 menit | 5x salah sandi. Tunggu hitung mundur selesai. |
+| Soal yang diedit di guru tidak muncul di HP murid | Belum **Sinkron Cloud** di `admin.html`, atau guru memakai browser/alamat berbeda dari admin sehingga `localStorage` tidak sama. |
+| Soal ujian yang DITUTUP tampil "0 Soal" di komputer admin | Penyebab lama: `index.html` menimpa `cbt_master_sekolah` dengan salinan murid yang sudah dipangkas. Sudah diperbaiki (kunci dipisah). Untuk memulihkan data yang terlanjur kosong: di `admin.html` tekan **Tarik dari Cloud** (soal di cloud tetap aman berkat anti-timpa), lalu muat ulang HP/tab murid. Di HP murid, ujian yang ditutup memang menampilkan "Soal disembunyikan". |
+| Murid ditolak: "perangkat sudah terikat peserta lain" padahal bukan curang | Sidik jari HP sama dengan HP lain (model serupa) atau HP dipakai bergantian. Buka kunci lewat PIN Pengawas atau **Reset Kunci Perangkat HP** di admin. |
+| Murid ditolak: "nomor peserta sedang aktif di perangkat lain" | Nomor itu sudah diklaim di HP lain (HP rusak/ganti HP). Pengawas membuka kunci, atau Admin memakai **Buka Kunci / Reset Murid Ini**. |
+| Nilai murid ganda / ditolak "sudah pernah mengirimkan jawaban" | Nomor peserta tersebut sudah ada di sheet mapel itu. Hapus baris lama di sheet (dan Reset Murid Ini di admin) jika memang perlu mengulang. |
+| Sinkron gagal pada data sangat besar | Gambar jadwal/soal terlalu besar. Kecilkan ukuran gambar. |
+
+---
