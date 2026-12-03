@@ -1069,13 +1069,27 @@
     let adminPassMem = "";
     let timerAutoSyncCloud = null;
 
-    async function panggilServerAuthGas(url, payload) {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(payload)
-      });
-      return await resp.json();
+    // Setiap permintaan ke server punya batas waktu agar layar tidak "memverifikasi" selamanya.
+    // Login/cek status memakai batas pendek; sinkron data besar memakai batas lebih panjang (default).
+    async function panggilServerAuthGas(url, payload, timeoutMs = 90000) {
+      const pengendali = new AbortController();
+      const pemicu = setTimeout(() => pengendali.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload),
+          signal: pengendali.signal
+        });
+        return await resp.json();
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          throw new Error("TIMEOUT");
+        }
+        throw err;
+      } finally {
+        clearTimeout(pemicu);
+      }
     }
 
     function cekLockoutLokal() {
@@ -1173,7 +1187,7 @@
     // Tanya server apakah sandi admin sudah pernah diatur. Hasil: true / false / null (server tidak terjangkau)
     async function cekSandiAdminTerdaftarDiServer(gasUrl) {
       try {
-        const res = await panggilServerAuthGas(gasUrl, { action: "admin_auth_status" });
+        const res = await panggilServerAuthGas(gasUrl, { action: "admin_auth_status" }, 25000);
         if (res && res.status === "success") return Boolean(res.configured);
       } catch (e) {
         console.warn("Gagal memeriksa status sandi admin di server:", e);
@@ -1348,16 +1362,21 @@
 
       btn.disabled = true;
       btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Memverifikasi...';
+      const pemicuLambat = setTimeout(() => {
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Server lambat merespons, mohon tunggu...';
+      }, 6000);
 
       try {
         const gasUrl = customGasUrl || ambilGasUrlTerbaru();
         let serverVerified = false;
         let serverNotConfigured = true;
+        let serverGagalDihubungi = false;
+        let serverTimeout = false;
 
         // 1. Coba verifikasi ke server Google Apps Script jika URL tersedia
         if (gasUrl) {
           try {
-            const res = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass });
+            const res = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass }, 25000);
             if (res.status === "success") {
               serverVerified = true;
               serverNotConfigured = false;
@@ -1381,8 +1400,10 @@
               return;
             }
           } catch (netErr) {
-            // Jika offline / tidak ada koneksi internet, lanjut cek hash lokal PBKDF2
-            console.warn("Verifikasi server offline, menggunakan verifikasi PBKDF2 lokal:", netErr);
+            // Jika offline / server tidak merespons, lanjut cek hash lokal PBKDF2 (bila ada)
+            serverGagalDihubungi = true;
+            serverTimeout = Boolean(netErr && netErr.message === "TIMEOUT");
+            console.warn("Verifikasi server gagal, mencoba verifikasi PBKDF2 lokal:", netErr);
           }
         }
 
@@ -1390,7 +1411,11 @@
         if (!serverVerified && serverNotConfigured) {
           const authRaw = localStorage.getItem(ADMIN_AUTH_KEY);
           if (!authRaw) {
-            errEl.textContent = "Data autentikasi lokal tidak ditemukan. Silakan hubungkan URL Server Apps Script atau lakukan setup ulang.";
+            errEl.textContent = serverTimeout
+              ? "Server Apps Script tidak merespons dalam 25 detik. Coba lagi beberapa saat lagi (server mungkin sedang sibuk)."
+              : serverGagalDihubungi
+                ? "Tidak dapat menghubungi server Apps Script. Periksa koneksi internet dan URL server, lalu coba lagi."
+                : "Data autentikasi lokal tidak ditemukan. Silakan hubungkan URL Server Apps Script atau lakukan setup ulang.";
             errEl.classList.remove("hidden");
             return;
           }
@@ -1399,6 +1424,9 @@
           if (safeEqual(candidateHash, auth.hash)) {
             localStorage.removeItem(ADMIN_LOCKOUT_KEY);
             bukaDashboardAdmin();
+            if (serverGagalDihubungi && gasUrl) {
+              alert("Server Apps Script tidak merespons, jadi Anda masuk dengan verifikasi lokal.\n\nSinkron Cloud baru bisa dipakai setelah server normal kembali. Kunci portal lalu login ulang saat itu.");
+            }
             return;
           } else {
             const st = catatGagalLoginLokal();
@@ -1430,6 +1458,7 @@
           bukaDashboardAdmin();
         }
       } finally {
+        clearTimeout(pemicuLambat);
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-unlock-keyhole text-yellow-300"></i> Buka Portal Admin';
       }
