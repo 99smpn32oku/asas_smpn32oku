@@ -133,8 +133,8 @@
           <i class="fa-solid fa-cloud-arrow-up text-yellow-300"></i>
           <span id="teksStatusCloudHeader">Sinkron Cloud</span>
         </button>
-        <button onclick="muatDatabaseContoh()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 border border-slate-700">
-          <i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i> Muat Data Contoh
+        <button onclick="muatDatabaseContoh()" title="Menambahkan paket soal & siswa contoh tanpa menghapus atau mengganti data yang sudah ada" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 border border-slate-700">
+          <i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i> Tambah Data Contoh
         </button>
         <button onclick="bukaPortalMurid()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3.5 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow">
           <i class="fa-solid fa-arrow-up-right-from-square"></i> Buka Portal Murid
@@ -1518,7 +1518,8 @@
 
       // Auto-sync debounced ke Cloud jika URL Google Apps Script sudah terpasang
       const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
-      if (gasUrl && (sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || adminPassMem)) {
+      const dbKosongTotal = (dbSekolah.daftarUjian || []).length === 0 && (dbSekolah.daftarSiswa || []).length === 0;
+      if (gasUrl && !dbKosongTotal && (sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || adminPassMem)) {
         const badgeHeader = document.getElementById("teksStatusCloudHeader");
         if (badgeHeader) badgeHeader.textContent = "Menyimpan...";
         clearTimeout(timerAutoSyncCloud);
@@ -1571,6 +1572,12 @@
           alert("Sesi server belum aktif (mungkin Anda baru saja mengubah URL Apps Script atau membuka sesi offline).\n\nSilakan klik tombol 'Kunci' di kanan atas lalu login ulang sekali agar sesi Cloud aktif.");
         }
         return Promise.reject(new Error("Sesi server belum aktif"));
+      }
+
+      if (!silent && (dbSekolah.daftarUjian || []).length === 0 && (dbSekolah.daftarSiswa || []).length === 0) {
+        if (!confirm("Database di komputer/browser ini KOSONG (tanpa paket soal dan siswa).\n\nMengirimnya ke Cloud dapat MENGHAPUS data yang sudah ada di Cloud.\n\nJika Cloud sudah berisi data, klik Batal lalu pakai 'Tarik dari Cloud' terlebih dahulu.\n\nTetap kirim database kosong?")) {
+          return Promise.reject(new Error("Dibatalkan: database lokal kosong"));
+        }
       }
 
       if (teksHeader) teksHeader.textContent = "Mengirim...";
@@ -1660,8 +1667,19 @@
     }
 
     function inisialisasiDataDefault() {
-      // Jika kosong, muat contoh sekolah
-      muatDatabaseContoh();
+      // Browser ini belum punya data. Mulai dari database KOSONG (bukan data contoh) agar tidak
+      // tersinkron otomatis ke Cloud dan menimpa data asli. Gunakan "Tarik dari Cloud" bila Cloud sudah berisi data,
+      // atau tombol "Tambah Data Contoh" untuk mencoba aplikasi.
+      dbSekolah = {
+        jadwalGambar: "",
+        googleScriptUrl: localStorage.getItem("cbt_google_script_url") || "",
+        tampilkanNilaiSiswa: true,
+        tampilkanBobotSoal: true,
+        wajibNomorTerdaftar: true,
+        pinPengawas: "32OKU",
+        daftarSiswa: [],
+        daftarUjian: []
+      };
     }
 
     // Pengaturan Tampilkan Skor / Nilai Siswa
@@ -2314,7 +2332,7 @@
     // MUAT DATABASE CONTOH MULTI-MAPEL & KELAS
     // ==========================================
     function muatDatabaseContoh() {
-      dbSekolah = {
+      const contoh = {
         jadwalGambar: "https://images.unsplash.com/photo-1506784983877-45594efa4cbe?w=800&auto=format&fit=crop&q=80",
         googleScriptUrl: localStorage.getItem("cbt_google_script_url") || "",
         tampilkanNilaiSiswa: true,
@@ -2471,12 +2489,72 @@
         ]
       };
 
+      // ===== MODE TAMBAH (tidak menghapus / mengganti data yang sudah ada) =====
+      if (!dbSekolah || typeof dbSekolah !== "object") dbSekolah = {};
+      if (!Array.isArray(dbSekolah.daftarUjian)) dbSekolah.daftarUjian = [];
+      if (!Array.isArray(dbSekolah.daftarSiswa)) dbSekolah.daftarSiswa = [];
+
+      const normNo = (n) => String(n || "").replace(/^'/, "").trim().toUpperCase();
+      const kunciUjian = (u) => (String(u.mapel || "").trim() + "|" + String(u.kelas || "").trim()).toUpperCase();
+
+      const idAda = new Set(dbSekolah.daftarUjian.map(u => String(u.id || "").trim()));
+      const kunciAda = new Set(dbSekolah.daftarUjian.map(kunciUjian));
+      const noAda = new Set(dbSekolah.daftarSiswa.map(x => normNo(x.noPeserta)));
+
+      const ujianBaru = contoh.daftarUjian.filter(u => !idAda.has(String(u.id).trim()) && !kunciAda.has(kunciUjian(u)));
+      const siswaBaru = contoh.daftarSiswa.filter(x => !noAda.has(normNo(x.noPeserta)));
+      const adaDataAsli = dbSekolah.daftarUjian.length > 0 || dbSekolah.daftarSiswa.length > 0;
+
+      if (ujianBaru.length === 0 && siswaBaru.length === 0) {
+        alert("Data contoh sudah ada semua (mata pelajaran dan nomor peserta yang sama sudah terdaftar).\n\nTidak ada data yang ditambahkan atau diubah.");
+        return;
+      }
+
+      const daftarMapel = ujianBaru.map(u => "• " + u.mapel + " (" + u.kelas + ")").join("\n") || "(tidak ada)";
+      let pesan = "TAMBAH DATA CONTOH\n\n" +
+        "Paket soal yang akan DITAMBAHKAN (" + ujianBaru.length + "):\n" + daftarMapel + "\n\n" +
+        "Data yang sudah ada TIDAK dihapus dan TIDAK diganti (soal, siswa, jadwal, PIN, dan pengaturan tetap).\n";
+      if (adaDataAsli) {
+        pesan += "Karena sudah ada data, paket contoh ditambahkan dalam status DITUTUP.\n";
+      }
+      if (dbSekolah.googleScriptUrl || ambilGasUrlTerbaru()) {
+        pesan += "\n⚠️ Sinkron otomatis ke Cloud aktif: paket contoh akan ikut terkirim ke Cloud.\n";
+      }
+      pesan += "\nLanjutkan?";
+      if (!confirm(pesan)) return;
+
+      ujianBaru.forEach(u => {
+        if (adaDataAsli) u.statusBuka = false;
+        dbSekolah.daftarUjian.push(u);
+      });
+
+      // Siswa contoh: otomatis ditambahkan bila database masih kosong; bila sudah ada data asli, tanya terpisah
+      let siswaDitambah = 0;
+      if (siswaBaru.length > 0) {
+        const tambahSiswa = adaDataAsli
+          ? confirm("Tambahkan juga " + siswaBaru.length + " siswa contoh (mis. 01-001 Ahmad Fauzi)?\n\nPerhatian: nomor peserta contoh dapat dipakai untuk masuk ujian selama belum dihapus. Pilih Batal jika ini data ujian sungguhan.")
+          : true;
+        if (tambahSiswa) {
+          siswaBaru.forEach(x => dbSekolah.daftarSiswa.push(x));
+          siswaDitambah = siswaBaru.length;
+        }
+      }
+
+      // Pengaturan hanya diisi jika belum ada nilainya; jadwal contoh hanya untuk database yang benar-benar kosong
+      if (!adaDataAsli && !dbSekolah.jadwalGambar) dbSekolah.jadwalGambar = contoh.jadwalGambar;
+      if (dbSekolah.tampilkanNilaiSiswa === undefined) dbSekolah.tampilkanNilaiSiswa = true;
+      if (dbSekolah.tampilkanBobotSoal === undefined) dbSekolah.tampilkanBobotSoal = true;
+      if (dbSekolah.wajibNomorTerdaftar === undefined) dbSekolah.wajibNomorTerdaftar = true;
+      if (!dbSekolah.pinPengawas) dbSekolah.pinPengawas = "32OKU";
+
       simpanDatabaseKeStorage();
       renderGambarJadwal();
       renderDaftarUjian();
       populateDropdownKelas();
       renderDaftarSiswa();
       populateDropdownKelasSiswa();
+
+      alert("Selesai. Ditambahkan: " + ujianBaru.length + " paket soal contoh dan " + siswaDitambah + " siswa contoh.\nData lama tidak diubah.");
     }
 
     // ==========================================

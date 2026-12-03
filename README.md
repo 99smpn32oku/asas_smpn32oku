@@ -196,7 +196,9 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
 
 > Gunakan alamat GitHub Pages (atau hosting statis/`localhost`) untuk uji coba. Membuka berkas langsung lewat `file://` dapat membuat Service Worker dan sebagian fitur tidak berfungsi, dan `localStorage` tidak dibagi antar-alamat berbeda. Jika backend belum dipasang, aplikasi tetap bisa dicoba secara lokal (tanpa sinkron cloud & tanpa rekap ke Sheets).
 
-1. Buka **admin.html**, buat sandi admin, lalu klik **"Muat Data Contoh"**:
+> **Tentang tombol "Tambah Data Contoh":** tombol ini hanya **menambahkan** paket soal dan siswa contoh; data yang sudah ada **tidak dihapus atau diganti** (soal, siswa, jadwal, PIN, dan pengaturan tetap). Paket yang mata pelajaran + kelasnya sudah ada, atau nomor peserta yang sudah terdaftar, dilewati. Jika database sudah berisi data, paket contoh masuk berstatus **DITUTUP**, dan siswa contoh ditanyakan terpisah. Karena sinkron otomatis aktif, hasilnya ikut terkirim ke Cloud, jadi **jangan dipakai di database ujian sungguhan** kecuali memang perlu, dan hapus data contoh sebelum hari ujian. Pada browser yang masih kosong, admin kini mulai dari database kosong (tidak lagi memuat data contoh otomatis), dan sinkron otomatis tidak mengirim database yang benar-benar kosong ke Cloud.
+
+1. Buka **admin.html**, buat sandi admin, lalu klik **"Tambah Data Contoh"** (pada database kosong, paket contoh langsung berstatus seperti di bawah; bila sudah ada data, buka paketnya dulu lewat tombol Buka/Tutup):
    - Paket soal contoh: **Matematika (Kelas VII)**, **IPA (Kelas VII)**, **B. Indonesia (Kelas VII)**, **Matematika (Kelas VIII)**.
    - Murid contoh: Kelas VII A (Ahmad Fauzi `01-001`, Aisyah Putri Rahma `01-002`, dst.), Kelas VII B (Fajar Hidayat `02-001`, Gita Permata `02-002`), Kelas VIII B (Hendra Wijaya `03-001`).
    - Tekan **Sinkron Cloud** agar data contoh tampil di HP/tab murid.
