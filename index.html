@@ -598,6 +598,21 @@
   <!-- SCRIPT LOGIKA UTAMA CBT (IKATAN PERANGKAT LINTAS BROWSER & ANTI-SABOTASE PASCA-ALIHKAN) -->
   <script>
     // State Database & Sesi
+    // Salinan database untuk murid disimpan di kunci TERPISAH dari "cbt_master_sekolah" (milik admin/guru).
+    // Data dari get_public_db sudah dipangkas server (soal & token ujian DITUTUP dikosongkan), sehingga
+    // tidak boleh menimpa data kerja admin pada browser/alamat yang sama.
+    const KUNCI_DB_MURID = "cbt_public_db_murid";
+    const KUNCI_JADWAL_MURID = "cbt_jadwal_gambar_murid";
+    function ambilDataDbMurid() {
+      let raw = localStorage.getItem(KUNCI_DB_MURID);
+      if (raw === null) raw = localStorage.getItem("cbt_master_sekolah"); // cadangan baca-saja (mode lokal / data lama)
+      return raw;
+    }
+    function ambilJadwalMurid() {
+      const j = localStorage.getItem(KUNCI_JADWAL_MURID);
+      return j !== null ? j : localStorage.getItem("cbt_jadwal_gambar");
+    }
+
     let dbSekolah = {
       jadwalGambar: "",
       googleScriptUrl: "",
@@ -727,7 +742,7 @@
       });
 
       window.addEventListener("storage", (e) => {
-        if (e.key === "cbt_master_sekolah" || e.key === "cbt_jadwal_gambar") {
+        if (e.key === KUNCI_DB_MURID || e.key === KUNCI_JADWAL_MURID || e.key === "cbt_master_sekolah" || e.key === "cbt_jadwal_gambar") {
           refreshPortalMurid(false);
         }
       });
@@ -854,8 +869,8 @@
         if (data && data.status === "success" && data.db) {
           data.db.googleScriptUrl = scriptUrl;
           localStorage.setItem("cbt_google_script_url", scriptUrl);
-          localStorage.setItem("cbt_master_sekolah", JSON.stringify(data.db));
-          localStorage.setItem("cbt_jadwal_gambar", data.db.jadwalGambar || "");
+          localStorage.setItem(KUNCI_DB_MURID, JSON.stringify(data.db));
+          localStorage.setItem(KUNCI_JADWAL_MURID, data.db.jadwalGambar || "");
 
           sinkronkanStatusSesiLokalDariCloud(data.db);
           muatDatabaseSekolah();
@@ -917,7 +932,7 @@
     }
 
     function muatDatabaseSekolah() {
-      const dataStr = localStorage.getItem("cbt_master_sekolah");
+      const dataStr = ambilDataDbMurid();
       if (dataStr) {
         try {
           dbSekolah = JSON.parse(dataStr);
@@ -1020,7 +1035,7 @@
         dbSekolah.daftarSiswa = [];
       }
 
-      const jadwalStr = localStorage.getItem("cbt_jadwal_gambar");
+      const jadwalStr = ambilJadwalMurid();
       if (jadwalStr) {
         dbSekolah.jadwalGambar = jadwalStr;
       }
@@ -1167,7 +1182,7 @@
                 </span>
               </div>
               <h3 class="text-base font-bold text-slate-800 leading-tight">${ujian.mapel}</h3>
-              <p class="text-xs text-slate-500 mt-0.5">${ujian.kelas} • Durasi: <b>${ujian.durasi} Menit</b> • ${totalSoal} Soal</p>
+              <p class="text-xs text-slate-500 mt-0.5">${ujian.kelas} • Durasi: <b>${ujian.durasi} Menit</b> • ${isBuka ? totalSoal + ' Soal' : 'Soal disembunyikan'}</p>
             </div>
 
             <div class="text-right">
@@ -2430,7 +2445,7 @@
         localStorage.setItem(`cbt_disqualified_${paketSoalAktif.id}`, JSON.stringify(sesiLokal.disqualified));
       }
       try {
-        localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
+        localStorage.setItem(KUNCI_DB_MURID, JSON.stringify(dbSekolah));
       } catch (e) {}
 
       const scriptUrl = ambilUrlServerCloud();
