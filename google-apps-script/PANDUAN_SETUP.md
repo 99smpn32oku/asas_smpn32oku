@@ -1,44 +1,62 @@
-# Panduan Pengaturan Google Sheets & Google Apps Script (3 Menit)
+# Panduan Pengaturan Backend Google Apps Script (± 5 Menit)
 
-Ikuti langkah mudah berikut untuk menghubungkan aplikasi ujian ke Google Spreadsheet Anda:
+Backend ini menerima jawaban murid ke Google Sheets, menyimpan database ujian untuk sinkron ke HP murid, dan memverifikasi sandi Admin TU.
 
 ---
 
 ### Langkah 1: Buat Google Spreadsheet Baru
-1. Buka [Google Drive](https://drive.google.com) Anda.
-2. Klik tombol **+ Baru (+ New)** di kiri atas $\rightarrow$ pilih **Google Spreadsheet**.
-3. Beri nama file spreadsheet Anda, misalnya: `Rekap Nilai Ujian SMP 2026`.
-*(Catatan: Anda tidak perlu membuat judul kolom manual, script akan otomatis membuatnya sendiri)*.
+1. Buka [Google Drive](https://drive.google.com) → **+ Baru** → **Google Spreadsheet**.
+2. Beri nama, misalnya `Rekap Nilai Ujian SMP 2026`.
+*(Judul kolom dan sheet per mata pelajaran dibuat otomatis oleh script.)*
 
 ---
 
 ### Langkah 2: Pasang Kode Script
-1. Di menu atas Google Spreadsheet, klik **Ekstensi (Extensions)** $\rightarrow$ pilih **Apps Script**.
-2. Jendela editor script akan terbuka.
-3. Hapus semua tulisan bawaan yang ada di editor tersebut.
-4. Buka file `Code.gs` yang ada di folder ini, salin (**Copy**) semua kodenya, lalu tempelkan (**Paste**) ke editor Apps Script.
-5. Klik ikon **Simpan** (ikon disket) atau tekan `Ctrl + S`.
+1. Di spreadsheet tersebut, klik **Ekstensi** → **Apps Script**. *(Script harus dibuat dari dalam spreadsheet agar `getActiveSpreadsheet()` bekerja.)*
+2. Hapus semua kode bawaan.
+3. Salin seluruh isi `Code.gs` dari folder ini, tempel ke editor, lalu **Simpan** (`Ctrl + S`).
 
 ---
 
-### Langkah 3: Publikasikan Script sebagai Web App (URL Endpoint)
-1. Di pojok kanan atas Apps Script, klik tombol biru **Terapkan (Deploy)** $\rightarrow$ pilih **Penerapan Baru (New deployment)**.
-2. Klik ikon gerigi (roda gigi) di samping *Pilih jenis* $\rightarrow$ pilih **Aplikasi Web (Web app)**.
-3. Atur pengaturannya sebagai berikut:
-   - **Keterangan (Description):** `CBT Web App v1`
+### Langkah 3: Publikasikan sebagai Web App
+1. Klik **Terapkan (Deploy)** → **Penerapan Baru (New deployment)**.
+2. Klik ikon roda gigi → pilih **Aplikasi Web (Web app)**.
+3. Atur:
    - **Jalankan sebagai (Execute as):** `Saya (email Anda)`
-   - **Yang memiliki akses (Who has access):** **`Siapa saja (Anyone)`** *(PENTING: Jangan pilih 'Hanya saya' agar HP murid bisa mengirim jawaban tanpa harus login email)*.
-4. Klik tombol **Terapkan (Deploy)**.
-5. Jika muncul jendela izin:
-   - Klik **Tinjau Izin (Review Permissions)**.
-   - Pilih akun Google Anda.
-   - Klik **Lanjutan (Advanced)** di bawah.
-   - Klik **Buka... (tidak aman) / Go to ... (unsafe)**.
-   - Klik **Izinkan (Allow)**.
-6. Salin **URL Aplikasi Web (Web App URL)** yang berawalan `https://script.google.com/macros/s/.../exec`.
+   - **Yang memiliki akses (Who has access):** **`Siapa saja (Anyone)`** — wajib, agar HP murid bisa mengakses tanpa login Google.
+4. Klik **Terapkan**, lalu setujui izin: **Tinjau Izin** → pilih akun → **Lanjutan** → **Buka ... (tidak aman)** → **Izinkan**.
+5. Salin **URL Aplikasi Web** (`https://script.google.com/macros/s/.../exec`).
 
 ---
 
-### Selesai!
-URL yang Anda salin tersebut adalah **Webhook URL**. 
-Tinggal masukkan URL tersebut ke **Portal Guru** saat membuat ujian, dan semua jawaban murid akan otomatis masuk ke spreadsheet ini secara teratur per mata pelajaran!
+### Langkah 4: Hubungkan ke Aplikasi
+Pilih salah satu:
+
+- **Disarankan:** tempel URL ke berkas `config.js` di repositori, lalu *commit* dan *push* ke GitHub Pages:
+  ```js
+  window.CBT_SCHOOL_CONFIG = {
+    googleScriptUrl: "https://script.google.com/macros/s/XXXX/exec"
+  };
+  ```
+- Atau isi kolom **Webhook URL Google Apps Script (Induk)** di tab Pengaturan `admin.html`, lalu bagikan **link portal murid auto-sync** (`index.html?gas=...`) yang tersedia di sana.
+
+> Aplikasi **tidak lagi** meminta URL di Portal Guru. Pengaturan URL dilakukan sekali oleh Admin TU.
+
+---
+
+### Langkah 5: Buat Sandi Admin & Sinkron Pertama
+1. Buka `admin.html`, buat sandi admin (minimal 6 karakter). Isi URL Apps Script agar sandi tersimpan juga di server.
+2. Isi data soal/siswa/jadwal, lalu tekan **Sinkron Cloud**.
+3. Soal yang statusnya **DIBUKA** akan tampil di HP murid dalam ± 15 detik.
+
+---
+
+### Saat `Code.gs` Diubah di Kemudian Hari
+Menyimpan kode **tidak** memperbarui Web App yang sedang berjalan. Lakukan:
+**Terapkan → Kelola penerapan → ikon pensil → Versi: Versi baru → Terapkan.**
+URL `/exec` tetap sama bila mengedit penerapan yang ada. Jika membuat *penerapan baru*, URL berubah dan `config.js` harus diperbarui.
+
+### Catatan
+- Sheet tersembunyi `__CBT_CLOUD_DB__` berisi database ujian. **Jangan dihapus atau diedit manual.**
+- Sheet rekap per mata pelajaran dibuat otomatis saat murid pertama mengumpulkan jawaban.
+- Hapus baris uji coba di sheet rekap sebelum ujian sungguhan.

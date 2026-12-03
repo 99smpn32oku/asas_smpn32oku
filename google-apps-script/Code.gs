@@ -1,7 +1,8 @@
 /**
  * =========================================================================
  * GOOGLE APPS SCRIPT: BACKEND CBT SMP ONLINE
- * Menerima jawaban ujian dari aplikasi murid dan menyimpannya ke Spreadsheet
+ * Mendukung Kunci Perangkat Fisik (Lintas Browser), Pemindahan Kunci
+ * Perangkat Pelaku pada Fitur Alihkan, & Validasi Login Server
  * =========================================================================
  */
 
@@ -15,7 +16,7 @@ function hashSha256Hex_(text) {
 
 function buatSessionTokenAdmin_(props) {
   var token = Utilities.getUuid();
-  var expiresAt = Date.now() + 6 * 60 * 60 * 1000; // Berlaku 6 jam
+  var expiresAt = Date.now() + 6 * 60 * 60 * 1000;
   props.setProperty("CBT_ADMIN_SESSION_JSON", JSON.stringify({ token: token, expiresAt: expiresAt }));
   return token;
 }
@@ -39,6 +40,10 @@ function validasiAdminAkses_(props, data) {
 
 var CLOUD_DB_SHEET_NAME_ = "__CBT_CLOUD_DB__";
 var CLOUD_CHUNK_SIZE_ = 45000;
+
+function normalisasiNoPeserta_(val) {
+  return String(val || "").replace(/^'/, "").trim().toUpperCase();
+}
 
 function bacaCloudDatabase_(props) {
   try {
@@ -77,6 +82,243 @@ function simpanCloudDatabase_(props, dbObj) {
     sheet.getRange(1, 1, rows.length, 1).setValues(rows);
   }
   return CLOUD_DB_SHEET_NAME_;
+}
+
+function cariSemuaUjianIdDariMapel_(db, mapelName) {
+  var hasil = [];
+  if (!db || !Array.isArray(db.daftarUjian) || !mapelName) return hasil;
+  var target = String(mapelName).trim().toUpperCase();
+  for (var i = 0; i < db.daftarUjian.length; i++) {
+    var u = db.daftarUjian[i];
+    if (!u || !u.id) continue;
+    var mOnly = String(u.mapel || "").trim().toUpperCase();
+    var mFull = (String(u.mapel || "").trim() + " (" + String(u.kelas || "").trim() + ")").toUpperCase();
+    if (mOnly === target || mFull === target) {
+      hasil.push(String(u.id).trim());
+    }
+  }
+  return hasil;
+}
+
+function cariUjianIdDariMapel_(db, mapelName) {
+  var list = cariSemuaUjianIdDariMapel_(db, mapelName);
+  return list.length > 0 ? list[0] : "";
+}
+
+function catatStatusSesiCloud_(props, ujianId, mapelName, noPeserta, isDisqualified, deviceInfo) {
+  var noNorm = normalisasiNoPeserta_(noPeserta);
+  if (!noNorm) return false;
+
+  var cloudDb = bacaCloudDatabase_(props);
+  if (!cloudDb) cloudDb = {};
+  if (!cloudDb.statusSesi) cloudDb.statusSesi = {};
+
+  var resolvedId = String(ujianId || "").trim();
+  if (!resolvedId && mapelName) {
+    resolvedId = cariUjianIdDariMapel_(cloudDb, mapelName);
+  }
+  if (!resolvedId) return false;
+
+  if (!cloudDb.statusSesi[resolvedId]) {
+    cloudDb.statusSesi[resolvedId] = { submitted: [], disqualified: [] };
+  }
+  var sesi = cloudDb.statusSesi[resolvedId];
+  if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
+  if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
+
+  var sudahSub = sesi.submitted.some(function(n) {
+    return normalisasiNoPeserta_(n) === noNorm;
+  });
+  if (!sudahSub) {
+    sesi.submitted.push(noNorm);
+  }
+
+  if (isDisqualified) {
+    var sudahDisq = sesi.disqualified.some(function(n) {
+      return normalisasiNoPeserta_(n) === noNorm;
+    });
+    if (!sudahDisq) {
+      sesi.disqualified.push(noNorm);
+    }
+  }
+
+  // Pastikan ikatan perangkat & sesi tersimpan di server saat submit
+  if (deviceInfo) {
+    if (!cloudDb.activeSessions) cloudDb.activeSessions = {};
+    if (!cloudDb.activeDevices) cloudDb.activeDevices = {};
+    if (!cloudDb.activeSessions[resolvedId]) cloudDb.activeSessions[resolvedId] = {};
+    if (!cloudDb.activeDevices[resolvedId]) cloudDb.activeDevices[resolvedId] = {};
+
+    var devId = String(deviceInfo.deviceId || "").trim();
+    var hwId = String(deviceInfo.hwId || "").trim();
+    var namaP = String(deviceInfo.nama || "").trim();
+
+    if (devId || (hwId && hwId !== "fp_unknown")) {
+      cloudDb.activeSessions[resolvedId][noNorm] = {
+        deviceId: devId,
+        hwId: hwId,
+        nama: namaP,
+        updatedAt: Date.now()
+      };
+    }
+    if (hwId && hwId !== "fp_unknown" && !cloudDb.activeDevices[resolvedId][hwId]) {
+      cloudDb.activeDevices[resolvedId][hwId] = {
+        noPeserta: noNorm,
+        nama: namaP,
+        deviceId: devId,
+        updatedAt: Date.now()
+      };
+    }
+  }
+
+  cloudDb.cloudUpdatedAt = new Date().toISOString();
+  simpanCloudDatabase_(props, cloudDb);
+  return true;
+}
+
+function cekDanKlaimSesiServer_(params, klaimSekarang) {
+  var noNorm = normalisasiNoPeserta_(params.no_peserta || params.no);
+  if (!noNorm) {
+    return { status: "allowed", message: "Nomor peserta kosong." };
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var cloudDb = bacaCloudDatabase_(props);
+  if (!cloudDb) cloudDb = {};
+
+  var resolvedId = String(params.ujian_id || "").trim();
+  var resolvedMapel = String(params.mapel || "").trim();
+  var deviceId = String(params.device_id || "").trim();
+  var hwId = String(params.hw_id || "").trim();
+  var namaPeserta = String(params.nama || "").trim();
+  var isOverride = String(params.override || "0") === "1";
+
+  if (Array.isArray(cloudDb.daftarUjian)) {
+    if (!resolvedId && resolvedMapel) {
+      resolvedId = cariUjianIdDariMapel_(cloudDb, resolvedMapel);
+    } else if (resolvedId && !resolvedMapel) {
+      for (var i = 0; i < cloudDb.daftarUjian.length; i++) {
+        if (String(cloudDb.daftarUjian[i].id || "").trim() === resolvedId) {
+          resolvedMapel = String(cloudDb.daftarUjian[i].mapel || "").trim() + " (" + String(cloudDb.daftarUjian[i].kelas || "").trim() + ")";
+          break;
+        }
+      }
+    }
+  }
+
+  // 1. Cek apakah Perangkat Fisik (hwId) ini sudah terikat dengan peserta lain (anti-ganti browser / Incognito / pasca-Alihkan)
+  if (!isOverride && resolvedId && hwId && hwId !== "fp_unknown" && cloudDb.activeDevices && cloudDb.activeDevices[resolvedId]) {
+    var existingDev = cloudDb.activeDevices[resolvedId][hwId];
+    if (existingDev && normalisasiNoPeserta_(existingDev.noPeserta) !== noNorm) {
+      return {
+        status: "device_locked",
+        lockedNo: existingDev.noPeserta,
+        lockedNama: existingDev.nama || "Peserta Lain",
+        message: "Perangkat ini sudah terikat dengan peserta lain: " + (existingDev.nama || "") + " (" + existingDev.noPeserta + ")."
+      };
+    }
+  }
+
+  // 2. Cek statusSesi di Cloud DB (submitted & disqualified)
+  if (cloudDb.statusSesi && resolvedId && cloudDb.statusSesi[resolvedId]) {
+    var sesi = cloudDb.statusSesi[resolvedId];
+    var isDisq = Array.isArray(sesi.disqualified) && sesi.disqualified.some(function(n) {
+      return normalisasiNoPeserta_(n) === noNorm;
+    });
+    if (isDisq) {
+      return {
+        status: "blocked",
+        reason: "disqualified",
+        message: "Akses ditolak: Akun Anda (" + noNorm + ") telah didiskualifikasi karena pelanggaran!"
+      };
+    }
+
+    var isSub = Array.isArray(sesi.submitted) && sesi.submitted.some(function(n) {
+      return normalisasiNoPeserta_(n) === noNorm;
+    });
+    if (isSub) {
+      return {
+        status: "blocked",
+        reason: "submitted",
+        message: "Akses ditolak: Anda (" + noNorm + ") sudah mengumpulkan ujian ini!"
+      };
+    }
+  }
+
+  // 3. Cek langsung ke tab Google Sheets mata pelajaran
+  if (resolvedMapel) {
+    var sheet = ss.getSheetByName(resolvedMapel);
+    if (sheet && sheet.getLastRow() > 1) {
+      var lastRow = sheet.getLastRow();
+      var numCols = Math.min(sheet.getLastColumn(), 10);
+      var rows = sheet.getRange(2, 1, lastRow - 1, numCols).getValues();
+      for (var r = 0; r < rows.length; r++) {
+        var rowNo = normalisasiNoPeserta_(rows[r][1]);
+        if (rowNo === noNorm) {
+          var statusCurang = String(rows[r][9] || "").toUpperCase();
+          if (statusCurang.indexOf("DISKUALIFIKASI") !== -1) {
+            return {
+              status: "blocked",
+              reason: "disqualified",
+              message: "Akses ditolak: Akun Anda (" + noNorm + ") berstatus DISKUALIFIKASI di server!"
+            };
+          }
+          return {
+            status: "blocked",
+            reason: "submitted",
+            message: "Akses ditolak: Jawaban Anda (" + noNorm + ") sudah tercatat di server!"
+          };
+        }
+      }
+    }
+  }
+
+  if (!cloudDb.activeSessions) cloudDb.activeSessions = {};
+  if (!cloudDb.activeDevices) cloudDb.activeDevices = {};
+  if (resolvedId) {
+    if (!cloudDb.activeSessions[resolvedId]) cloudDb.activeSessions[resolvedId] = {};
+    if (!cloudDb.activeDevices[resolvedId]) cloudDb.activeDevices[resolvedId] = {};
+
+    // 4. Cek apakah Nomor Peserta ini sedang terkunci pada perangkat lain (anti-sabotase nomor teman)
+    var existingSession = cloudDb.activeSessions[resolvedId][noNorm];
+    if (existingSession && !isOverride) {
+      var sameBrowser = (deviceId && existingSession.deviceId === deviceId);
+      var sameHardware = (hwId && hwId !== "fp_unknown" && existingSession.hwId === hwId);
+      if (!sameBrowser && !sameHardware) {
+        return {
+          status: "blocked",
+          reason: "session_in_use",
+          message: "Nomor Peserta " + noNorm + " sudah terikat dan sedang aktif digunakan di perangkat lain! Jika ganti HP karena rusak, minta Pengawas membuka kunci."
+        };
+      }
+    }
+
+    // 5. Jika mode klaim aktif (saat siswa klik Mulai Mengerjakan Ujian), simpan kunci sesi & perangkat ke server
+    if (klaimSekarang) {
+      cloudDb.activeSessions[resolvedId][noNorm] = {
+        deviceId: deviceId,
+        hwId: hwId,
+        nama: namaPeserta,
+        updatedAt: Date.now()
+      };
+      if (!isOverride && hwId && hwId !== "fp_unknown") {
+        cloudDb.activeDevices[resolvedId][hwId] = {
+          noPeserta: noNorm,
+          nama: namaPeserta,
+          deviceId: deviceId,
+          updatedAt: Date.now()
+        };
+      }
+      cloudDb.cloudUpdatedAt = new Date().toISOString();
+      simpanCloudDatabase_(props, cloudDb);
+    }
+  }
+
+  return {
+    status: "allowed",
+    message: "Peserta diizinkan masuk."
+  };
 }
 
 function handleAdminAuthAction_(data) {
@@ -202,12 +444,53 @@ function handleAdminAuthAction_(data) {
     }
     var dbToSave = data.db;
 
-    // Merge statusSesi agar submit murid yang baru masuk tidak tertimpa
-    // oleh push Admin yang masih membawa statusSesi lama/kosong.
-    // Jika Admin mengirim forceStatusSesi=true (saat Reset), maka ganti total.
     try {
       var forceReplaceStatus = (data.forceStatusSesi === true);
       var existingDb = bacaCloudDatabase_(props);
+
+      // Pengaman Anti-Timpa: Pertahankan daftarSoal & daftarEsai di Cloud jika browser
+      // mengirim array kosong [] akibat cache localStorage lama atau kuota browser penuh
+      if (existingDb && Array.isArray(existingDb.daftarUjian) && Array.isArray(dbToSave.daftarUjian)) {
+        var existingUjianMap = {};
+        existingDb.daftarUjian.forEach(function(uOld) {
+          if (uOld && uOld.id) {
+            existingUjianMap[String(uOld.id).trim()] = uOld;
+          }
+        });
+
+        dbToSave.daftarUjian = dbToSave.daftarUjian.map(function(uNew) {
+          if (!uNew || !uNew.id) return uNew;
+          var oldU = existingUjianMap[String(uNew.id).trim()];
+          if (!oldU) return uNew;
+
+          var newSoalLen = Array.isArray(uNew.daftarSoal) ? uNew.daftarSoal.length : 0;
+          var oldSoalLen = Array.isArray(oldU.daftarSoal) ? oldU.daftarSoal.length : 0;
+          if (newSoalLen === 0 && oldSoalLen > 0 && uNew.izinkanKosongkanSoal !== true) {
+            uNew.daftarSoal = oldU.daftarSoal;
+          }
+
+          var newEsaiLen = Array.isArray(uNew.daftarEsai) ? uNew.daftarEsai.length : 0;
+          var oldEsaiLen = Array.isArray(oldU.daftarEsai) ? oldU.daftarEsai.length : 0;
+          if (newEsaiLen === 0 && oldEsaiLen > 0 && uNew.izinkanKosongkanSoal !== true) {
+            uNew.daftarEsai = oldU.daftarEsai;
+          }
+
+          return uNew;
+        });
+      }
+
+      if (!forceReplaceStatus && existingDb) {
+        if (existingDb.activeSessions) dbToSave.activeSessions = existingDb.activeSessions;
+        if (existingDb.activeDevices) dbToSave.activeDevices = existingDb.activeDevices;
+        if (existingDb.statusSesiRev) dbToSave.statusSesiRev = existingDb.statusSesiRev;
+        if (existingDb.lastFreedPeserta) dbToSave.lastFreedPeserta = existingDb.lastFreedPeserta;
+        if (existingDb.lastTransfer) dbToSave.lastTransfer = existingDb.lastTransfer;
+      } else if (forceReplaceStatus) {
+        dbToSave.activeSessions = {};
+        dbToSave.activeDevices = {};
+        dbToSave.lastFreedPeserta = "*";
+        dbToSave.lastTransfer = null;
+      }
 
       if (!forceReplaceStatus && existingDb && existingDb.statusSesi && typeof existingDb.statusSesi === "object") {
         if (!dbToSave.statusSesi) dbToSave.statusSesi = {};
@@ -217,7 +500,6 @@ function handleAdminAuthAction_(data) {
           if (!incomingSesi[ujianId]) {
             incomingSesi[ujianId] = existingSesi[ujianId];
           } else {
-            // Gabungkan submitted & disqualified (union)
             var exSub = Array.isArray(existingSesi[ujianId].submitted) ? existingSesi[ujianId].submitted : [];
             var inSub = Array.isArray(incomingSesi[ujianId].submitted) ? incomingSesi[ujianId].submitted : [];
             var mergedSub = inSub.slice();
@@ -235,13 +517,9 @@ function handleAdminAuthAction_(data) {
           }
         });
       }
-      // Jika forceReplaceStatus = true, biarkan statusSesi dari Admin apa adanya (bisa kosong setelah reset)
-    } catch (mergeErr) {
-      // Lanjutkan tanpa merge jika gagal
-    }
+    } catch (mergeErr) {}
 
     dbToSave.cloudUpdatedAt = new Date().toISOString();
-    // Saat Reset / force status, naikkan revisi agar HP murid menimpa lokal
     if (forceReplaceStatus) {
       dbToSave.statusSesiRev = Date.now();
     }
@@ -274,9 +552,6 @@ function handleAdminAuthAction_(data) {
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
-  // ============================================================
-  // Ambil status pengerjaan langsung dari Google Sheets (sumber paling andal)
-  // ============================================================
   if (data.action === "admin_get_submission_status") {
     if (!validasiAdminAkses_(props, data)) {
       return ContentService.createTextOutput(JSON.stringify({
@@ -288,22 +563,20 @@ function handleAdminAuthAction_(data) {
     try {
       var ss = SpreadsheetApp.getActiveSpreadsheet();
       var allSheets = ss.getSheets();
-      var statusFromSheets = {}; // key = sheetName (mapel), value = { submitted: [] }
+      var statusFromSheets = {};
 
       for (var s = 0; s < allSheets.length; s++) {
         var sh = allSheets[s];
         var shName = sh.getName();
-        // Lewati sheet sistem
         if (shName === "__CBT_CLOUD_DB__" || shName.indexOf("_") === 0) continue;
 
         var lastRow = sh.getLastRow();
-        if (lastRow < 2) continue; // hanya header atau kosong
+        if (lastRow < 2) continue;
 
-        // Kolom B = No. Peserta (index 2)
         var pesertaValues = sh.getRange(2, 2, lastRow - 1, 1).getValues();
         var submittedList = [];
         for (var r = 0; r < pesertaValues.length; r++) {
-          var no = String(pesertaValues[r][0] || "").replace(/^'/, "").trim();
+          var no = normalisasiNoPeserta_(pesertaValues[r][0]);
           if (no && submittedList.indexOf(no) === -1) {
             submittedList.push(no);
           }
@@ -313,7 +586,6 @@ function handleAdminAuthAction_(data) {
         }
       }
 
-      // Juga ambil statusSesi dari cloud (untuk diskualifikasi dll)
       var cloudDb2 = bacaCloudDatabase_(props);
       var statusSesiCloud = (cloudDb2 && cloudDb2.statusSesi) ? cloudDb2.statusSesi : {};
 
@@ -331,9 +603,6 @@ function handleAdminAuthAction_(data) {
     }
   }
 
-  // ============================================================
-  // Alihkan nilai: pindahkan baris di Spreadsheet + update statusSesi
-  // ============================================================
   if (data.action === "admin_alihkan_nilai") {
     if (!validasiAdminAkses_(props, data)) {
       return ContentService.createTextOutput(JSON.stringify({
@@ -342,8 +611,8 @@ function handleAdminAuthAction_(data) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    var noSumber = String(data.no_sumber || "").trim().toUpperCase();
-    var noTarget = String(data.no_target || "").trim().toUpperCase();
+    var noSumber = normalisasiNoPeserta_(data.no_sumber);
+    var noTarget = normalisasiNoPeserta_(data.no_target);
     var namaTarget = String(data.nama_target || "").trim();
     var kelasTarget = String(data.kelas_target || "").trim();
     var namaSheet = String(data.nama_sheet || data.mapel || "").trim();
@@ -369,19 +638,17 @@ function handleAdminAuthAction_(data) {
       var rangePeserta = null;
       var lastRowAlih = 0;
 
-      // Fungsi bantu: cari nomor di satu sheet
       function cariBarisDiSheet_(sh, noCari) {
         var lr = sh.getLastRow();
         if (lr < 2) return -1;
         var vals = sh.getRange(2, 2, lr - 1, 1).getValues();
         for (var i = 0; i < vals.length; i++) {
-          var cellNo = String(vals[i][0] || "").replace(/^'/, "").trim().toUpperCase();
+          var cellNo = normalisasiNoPeserta_(vals[i][0]);
           if (cellNo === noCari) return i + 2;
         }
         return -1;
       }
 
-      // 1. Coba sheet dengan nama eksak
       if (sheetAlih) {
         foundRow = cariBarisDiSheet_(sheetAlih, noSumber);
         if (foundRow !== -1) {
@@ -390,7 +657,6 @@ function handleAdminAuthAction_(data) {
         }
       }
 
-      // 2. Jika tidak ketemu, cari di SEMUA sheet (kecuali sistem)
       if (foundRow === -1) {
         var allSh = ssAlih.getSheets();
         for (var si = 0; si < allSh.length; si++) {
@@ -403,7 +669,7 @@ function handleAdminAuthAction_(data) {
             foundRow = rowTry;
             lastRowAlih = sheetAlih.getLastRow();
             rangePeserta = sheetAlih.getRange(2, 2, lastRowAlih - 1, 1).getValues();
-            namaSheet = nm; // update nama sheet yang benar
+            namaSheet = nm;
             break;
           }
         }
@@ -412,69 +678,100 @@ function handleAdminAuthAction_(data) {
       if (!sheetAlih || foundRow === -1) {
         return ContentService.createTextOutput(JSON.stringify({
           status: "error",
-          message: "Nomor peserta sumber (" + noSumber + ") tidak ditemukan di sheet mana pun. Pastikan murid sudah mengumpulkan dan nilai sudah masuk Spreadsheet."
+          message: "Nomor peserta sumber (" + noSumber + ") tidak ditemukan di sheet mana pun."
         })).setMimeType(ContentService.MimeType.JSON);
       }
 
-      // Cek apakah target sudah punya baris (hindari dobel)
       for (var j = 0; j < rangePeserta.length; j++) {
-        var cellNoT = String(rangePeserta[j][0] || "").replace(/^'/, "").trim().toUpperCase();
+        var cellNoT = normalisasiNoPeserta_(rangePeserta[j][0]);
         if (cellNoT === noTarget) {
           return ContentService.createTextOutput(JSON.stringify({
             status: "error",
-            message: "Nomor target (" + noTarget + ") sudah memiliki baris nilai di sheet '" + namaSheet + "'. Batalkan atau hapus dulu baris tersebut."
+            message: "Nomor target (" + noTarget + ") sudah memiliki baris nilai di sheet '" + namaSheet + "'."
           })).setMimeType(ContentService.MimeType.JSON);
         }
       }
 
-      // Update No. Peserta (kolom B), Nama (kolom C), Kelas (kolom D jika diisi)
       sheetAlih.getRange(foundRow, 2).setValue("'" + noTarget);
-      if (namaTarget) {
-        sheetAlih.getRange(foundRow, 3).setValue(namaTarget);
-      }
-      if (kelasTarget) {
-        sheetAlih.getRange(foundRow, 4).setValue(kelasTarget);
-      }
+      if (namaTarget) sheetAlih.getRange(foundRow, 3).setValue(namaTarget);
+      if (kelasTarget) sheetAlih.getRange(foundRow, 4).setValue(kelasTarget);
 
-      // Update statusSesi di Cloud DB
       var cloudDbAlih = bacaCloudDatabase_(props);
       if (!cloudDbAlih) cloudDbAlih = {};
       if (!cloudDbAlih.statusSesi) cloudDbAlih.statusSesi = {};
-      if (ujianId) {
-        if (!cloudDbAlih.statusSesi[ujianId]) {
-          cloudDbAlih.statusSesi[ujianId] = { submitted: [], disqualified: [] };
+
+      var targetUjianIds = ujianId ? [ujianId] : cariSemuaUjianIdDariMapel_(cloudDbAlih, namaSheet);
+      targetUjianIds.forEach(function(uidItem) {
+        if (!cloudDbAlih.statusSesi[uidItem]) {
+          cloudDbAlih.statusSesi[uidItem] = { submitted: [], disqualified: [] };
         }
-        var sesiAlih = cloudDbAlih.statusSesi[ujianId];
+        var sesiAlih = cloudDbAlih.statusSesi[uidItem];
         if (!Array.isArray(sesiAlih.submitted)) sesiAlih.submitted = [];
         if (!Array.isArray(sesiAlih.disqualified)) sesiAlih.disqualified = [];
 
-        // Hapus sumber dari submitted & disqualified
         sesiAlih.submitted = sesiAlih.submitted.filter(function(n) {
-          return String(n).toUpperCase() !== noSumber;
+          return normalisasiNoPeserta_(n) !== noSumber;
         });
         var sumberPernahDisq = sesiAlih.disqualified.some(function(n) {
-          return String(n).toUpperCase() === noSumber;
+          return normalisasiNoPeserta_(n) === noSumber;
         });
         sesiAlih.disqualified = sesiAlih.disqualified.filter(function(n) {
-          return String(n).toUpperCase() !== noSumber;
+          return normalisasiNoPeserta_(n) !== noSumber;
         });
 
-        // Masukkan target sebagai submitted (dan disqualified jika sumber sempat disq)
-        if (sesiAlih.submitted.map(function(n) { return String(n).toUpperCase(); }).indexOf(noTarget) === -1) {
+        if (sesiAlih.submitted.map(normalisasiNoPeserta_).indexOf(noTarget) === -1) {
           sesiAlih.submitted.push(noTarget);
         }
-        if (sumberPernahDisq && sesiAlih.disqualified.map(function(n) { return String(n).toUpperCase(); }).indexOf(noTarget) === -1) {
+        if (sumberPernahDisq && sesiAlih.disqualified.map(normalisasiNoPeserta_).indexOf(noTarget) === -1) {
           sesiAlih.disqualified.push(noTarget);
         }
-      }
+
+        // 1. Bebaskan nomor peserta korban & pindahkan sesi perangkat ke pelaku
+        if (cloudDbAlih.activeSessions && cloudDbAlih.activeSessions[uidItem]) {
+          var prevSess = cloudDbAlih.activeSessions[uidItem][noSumber];
+          delete cloudDbAlih.activeSessions[uidItem][noSumber];
+          if (prevSess) {
+            cloudDbAlih.activeSessions[uidItem][noTarget] = {
+              deviceId: prevSess.deviceId || "",
+              hwId: prevSess.hwId || "",
+              nama: namaTarget || noTarget,
+              updatedAt: Date.now()
+            };
+          }
+        }
+
+        // 2. PENTING: JANGAN hapus kunci perangkat HP Pelaku — alihkan ikatannya ke nomor peserta pelaku (noTarget)!
+        if (cloudDbAlih.activeDevices && cloudDbAlih.activeDevices[uidItem]) {
+          var devMap = cloudDbAlih.activeDevices[uidItem];
+          Object.keys(devMap).forEach(function(kHw) {
+            if (devMap[kHw] && normalisasiNoPeserta_(devMap[kHw].noPeserta) === noSumber) {
+              devMap[kHw] = {
+                noPeserta: noTarget,
+                nama: namaTarget || noTarget,
+                deviceId: devMap[kHw].deviceId || "",
+                transferredFrom: noSumber,
+                updatedAt: Date.now()
+              };
+            }
+          });
+        }
+      });
+
+      cloudDbAlih.lastTransfer = {
+        ujianId: targetUjianIds[0] || "",
+        from: noSumber,
+        to: noTarget,
+        namaTo: namaTarget || noTarget,
+        ts: Date.now()
+      };
+      cloudDbAlih.lastFreedPeserta = noSumber;
       cloudDbAlih.cloudUpdatedAt = new Date().toISOString();
-      // Naikkan revisi agar HP murid TIMPA lokal (Alihkan harus membebaskan korban)
       cloudDbAlih.statusSesiRev = Date.now();
       simpanCloudDatabase_(props, cloudDbAlih);
 
       return ContentService.createTextOutput(JSON.stringify({
         status: "success",
-        message: "Nilai berhasil dialihkan dari " + noSumber + " ke " + noTarget + " di sheet '" + namaSheet + "'.",
+        message: "Nilai dialihkan dari " + noSumber + " ke " + noTarget + ". HP pelaku tetap terkunci ke " + noTarget + ".",
         row: foundRow,
         statusSesi: cloudDbAlih.statusSesi || {},
         statusSesiRev: cloudDbAlih.statusSesiRev
@@ -493,14 +790,59 @@ function handleAdminAuthAction_(data) {
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  // Kunci eksekusi selama maksimal 30 detik untuk mencegah tabrakan data jika murid submit bersamaan
   lock.tryLock(30000);
 
   try {
     var rawData = e.postData.contents;
     var data = JSON.parse(rawData);
 
-    // Tangani aksi autentikasi Admin TU terlebih dahulu (disimpan di ScriptProperties, tidak terlihat di HTML)
+    // 1. Cek atau Klaim Sesi Peserta (POST)
+    if (data && (data.action === "cek_status_peserta" || data.action === "claim_session")) {
+      var resCek = cekDanKlaimSesiServer_(data, data.action === "claim_session");
+      return ContentService.createTextOutput(JSON.stringify(resCek))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 2. Pengawas membuka kunci perangkat/sesi via PIN (POST)
+    if (data && data.action === "proctor_unlock_device") {
+      var propsUnlock = PropertiesService.getScriptProperties();
+      var dbUnlock = bacaCloudDatabase_(propsUnlock);
+      var uidU = String(data.ujian_id || "").trim();
+      var hwU = String(data.hw_id || "").trim();
+      var noU = normalisasiNoPeserta_(data.no_peserta);
+      if (dbUnlock && uidU) {
+        if (hwU && dbUnlock.activeDevices && dbUnlock.activeDevices[uidU]) {
+          delete dbUnlock.activeDevices[uidU][hwU];
+        }
+        if (noU && dbUnlock.activeSessions && dbUnlock.activeSessions[uidU]) {
+          delete dbUnlock.activeSessions[uidU][noU];
+        }
+        simpanCloudDatabase_(propsUnlock, dbUnlock);
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        message: "Ikatan perangkat di server dibuka oleh pengawas."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 3. Tandai status submitted / disqualified (POST)
+    if (data && data.action === "mark_status") {
+      var propsPostM = PropertiesService.getScriptProperties();
+      var okMark = catatStatusSesiCloud_(
+        propsPostM,
+        data.ujian_id,
+        data.mapel,
+        data.no_peserta || data.no,
+        String(data.disq || "0") === "1" || data.disqualified === true,
+        { deviceId: data.device_id, hwId: data.hw_id, nama: data.nama }
+      );
+      return ContentService.createTextOutput(JSON.stringify({
+        status: okMark ? "success" : "error",
+        message: okMark ? "Status sesi tercatat di server." : "Data peserta/ujian tidak lengkap."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 4. Aksi Admin TU
     if (data && data.action && String(data.action).indexOf("admin_") === 0) {
       var authResponse = handleAdminAuthAction_(data);
       if (authResponse) return authResponse;
@@ -510,11 +852,9 @@ function doPost(e) {
     var sheetName = (data.mapel || "Ujian_Umum").trim();
     var sheet = ss.getSheetByName(sheetName);
 
-    // Jika sheet untuk mata pelajaran ini belum ada, buat sheet baru dan isi header
     if (!sheet) {
       sheet = ss.insertSheet(sheetName);
-      
-      // Susun Judul Kolom (Headers)
+
       var headers = [
         "Waktu Kumpul",
         "No. Peserta",
@@ -529,7 +869,6 @@ function doPost(e) {
         "Jawaban Soal Esai"
       ];
 
-      // Tambahkan kolom untuk masing-masing rincian jawaban soal objektif
       if (data.rincian_jawaban && data.rincian_jawaban.length > 0) {
         for (var i = 0; i < data.rincian_jawaban.length; i++) {
           var itemRincian = data.rincian_jawaban[i];
@@ -538,7 +877,6 @@ function doPost(e) {
         }
       }
 
-      // Tambahkan kolom terpisah per soal esai jika ada lebih dari 1 soal esai
       if (data.daftar_jawaban_esai && data.daftar_jawaban_esai.length > 1) {
         for (var eIdx = 0; eIdx < data.daftar_jawaban_esai.length; eIdx++) {
           headers.push("Jawaban " + (data.daftar_jawaban_esai[eIdx].label || ("Esai " + (eIdx + 1))));
@@ -547,7 +885,6 @@ function doPost(e) {
 
       sheet.appendRow(headers);
 
-      // Format header agar rapi (Warna biru, teks tebal, freeze baris 1)
       var headerRange = sheet.getRange(1, 1, 1, headers.length);
       headerRange.setBackground("#1e40af");
       headerRange.setFontColor("#ffffff");
@@ -556,13 +893,23 @@ function doPost(e) {
       sheet.setFrozenRows(1);
     }
 
-    // Cek apakah No. Peserta ini sudah pernah submit sebelumnya (Pencegahan submit ganda)
     var lastRow = sheet.getLastRow();
-    var nomorId = String(data.no_peserta || data.nisn || "").trim();
+    var nomorId = normalisasiNoPeserta_(data.no_peserta || data.nisn);
     if (lastRow > 1 && nomorId) {
       var pesertaColumnValues = sheet.getRange(2, 2, lastRow - 1, 1).getValues();
       for (var r = 0; r < pesertaColumnValues.length; r++) {
-        if (String(pesertaColumnValues[r][0]).trim() === nomorId) {
+        if (normalisasiNoPeserta_(pesertaColumnValues[r][0]) === nomorId) {
+          var statusKec = String(data.status_kecurangan || "").toUpperCase();
+          var isDisqDup = (statusKec.indexOf("DISKUALIFIKASI") !== -1 || statusKec.indexOf("AUTO-SUBMIT") !== -1);
+          catatStatusSesiCloud_(
+            PropertiesService.getScriptProperties(),
+            data.ujian_id,
+            sheetName,
+            nomorId,
+            isDisqDup,
+            { deviceId: data.device_id, hwId: data.hw_id, nama: data.nama }
+          );
+
           return ContentService.createTextOutput(JSON.stringify({
             status: "error",
             message: "No. Peserta (" + nomorId + ") sudah pernah mengirimkan jawaban untuk ujian ini!"
@@ -571,17 +918,16 @@ function doPost(e) {
       }
     }
 
-    // Siapkan baris data baru
     var targetRow = sheet.getLastRow() + 1;
-    var formulaTotalNilai = "=E" + targetRow + "+F" + targetRow; // Rumus: Nilai PG + Nilai Esai
+    var formulaTotalNilai = "=E" + targetRow + "+F" + targetRow;
 
     var rowData = [
       new Date().toLocaleString("id-ID", { timeZone: "Asia/Jakarta" }),
-      "'" + String(data.no_peserta || data.nisn || ""), // Tambah petik agar format angka No. Peserta tidak berubah
+      "'" + nomorId,
       data.nama || "",
       data.kelas || "",
       Number(data.nilai_pg || 0),
-      "", // Kolom Nilai Esai sengaja dikosongkan untuk diisi guru nanti
+      "",
       formulaTotalNilai,
       Number(data.benar_pg || 0),
       Number(data.total_soal_pg || 0),
@@ -589,7 +935,6 @@ function doPost(e) {
       data.jawaban_esai || "(Tidak dijawab)"
     ];
 
-    // Tambahkan jawaban murid untuk tiap nomor
     if (data.rincian_jawaban && data.rincian_jawaban.length > 0) {
       for (var j = 0; j < data.rincian_jawaban.length; j++) {
         var jwb = data.rincian_jawaban[j];
@@ -598,59 +943,27 @@ function doPost(e) {
       }
     }
 
-    // Tambahkan rincian jawaban per soal esai jika ada lebih dari 1 esai
     if (data.daftar_jawaban_esai && data.daftar_jawaban_esai.length > 1) {
       for (var ej = 0; ej < data.daftar_jawaban_esai.length; ej++) {
         rowData.push(data.daftar_jawaban_esai[ej].jawaban || "(Tidak dijawab)");
       }
     }
 
-    // Tulis baris baru ke spreadsheet
     sheet.appendRow(rowData);
-
-    // Auto-fit kolom agar pas dibaca
     sheet.autoResizeColumns(1, 11);
 
-    // ============================================================
-    // Update status sesi di Cloud DB agar Admin melihat real-time
-    // ============================================================
     try {
-      var ujianId = String(data.ujian_id || "").trim();
-      var noPesertaSubmit = String(data.no_peserta || data.nisn || "").trim().toUpperCase();
-      if (ujianId && noPesertaSubmit) {
-        var props = PropertiesService.getScriptProperties();
-        var cloudDb = bacaCloudDatabase_(props);
-        if (!cloudDb) cloudDb = {};
-        if (!cloudDb.statusSesi) cloudDb.statusSesi = {};
-        if (!cloudDb.statusSesi[ujianId]) {
-          cloudDb.statusSesi[ujianId] = { submitted: [], disqualified: [] };
-        }
-        var sesi = cloudDb.statusSesi[ujianId];
-        if (!Array.isArray(sesi.submitted)) sesi.submitted = [];
-        if (!Array.isArray(sesi.disqualified)) sesi.disqualified = [];
-
-        // Tandai sebagai submitted (UPPERCASE agar konsisten)
-        var sudahAda = sesi.submitted.some(function(n) { return String(n).toUpperCase() === noPesertaSubmit; });
-        if (!sudahAda) {
-          sesi.submitted.push(noPesertaSubmit);
-        }
-
-        // Jika diskualifikasi / auto-submit karena curang, catat juga
-        var statusKecurangan = String(data.status_kecurangan || "");
-        if (statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1) {
-          var sudahDisq = sesi.disqualified.some(function(n) { return String(n).toUpperCase() === noPesertaSubmit; });
-          if (!sudahDisq) {
-            sesi.disqualified.push(noPesertaSubmit);
-          }
-        }
-
-        cloudDb.cloudUpdatedAt = new Date().toISOString();
-        simpanCloudDatabase_(props, cloudDb);
-      }
-    } catch (statusErr) {
-      // Jangan gagalkan penyimpanan nilai hanya karena update status gagal
-      console.error("Gagal update statusSesi: " + statusErr.toString());
-    }
+      var statusKecurangan = String(data.status_kecurangan || "").toUpperCase();
+      var isDisqSubmit = (statusKecurangan.indexOf("DISKUALIFIKASI") !== -1 || statusKecurangan.indexOf("AUTO-SUBMIT") !== -1);
+      catatStatusSesiCloud_(
+        PropertiesService.getScriptProperties(),
+        data.ujian_id,
+        sheetName,
+        nomorId,
+        isDisqSubmit,
+        { deviceId: data.device_id, hwId: data.hw_id, nama: data.nama }
+      );
+    } catch (statusErr) {}
 
     return ContentService.createTextOutput(JSON.stringify({
       status: "success",
@@ -674,44 +987,70 @@ function doPost(e) {
   }
 }
 
-// Endpoint GET untuk mengecek apakah Webhook aktif & mengambil database publik murid
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : "";
 
+  if (action === "cek_status_peserta" || action === "claim_session") {
+    var lockGet = LockService.getScriptLock();
+    lockGet.tryLock(15000);
+    try {
+      var hasilCekGet = cekDanKlaimSesiServer_(e.parameter, action === "claim_session");
+      return ContentService.createTextOutput(JSON.stringify(hasilCekGet))
+        .setMimeType(ContentService.MimeType.JSON);
+    } finally {
+      lockGet.releaseLock();
+    }
+  }
 
-  // Tandai submitted/disqualified dari HP murid (GET, andal lintas perangkat)
+  if (action === "proctor_unlock_device") {
+    var propsU = PropertiesService.getScriptProperties();
+    var lockU = LockService.getScriptLock();
+    lockU.tryLock(15000);
+    try {
+      var dbU = bacaCloudDatabase_(propsU);
+      var uidU = String(e.parameter.ujian_id || "").trim();
+      var hwU = String(e.parameter.hw_id || "").trim();
+      var noU = normalisasiNoPeserta_(e.parameter.no_peserta);
+      if (dbU && uidU) {
+        if (hwU && dbU.activeDevices && dbU.activeDevices[uidU]) {
+          delete dbU.activeDevices[uidU][hwU];
+        }
+        if (noU && dbU.activeSessions && dbU.activeSessions[uidU]) {
+          delete dbU.activeSessions[uidU][noU];
+        }
+        simpanCloudDatabase_(propsU, dbU);
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        message: "Kunci perangkat dibuka."
+      })).setMimeType(ContentService.MimeType.JSON);
+    } finally {
+      lockU.releaseLock();
+    }
+  }
+
   if (action === "mark_status") {
     var propsM = PropertiesService.getScriptProperties();
-    var ujianIdM = String((e.parameter.ujian_id || "")).trim();
-    var noM = String((e.parameter.no || "")).trim().toUpperCase();
-    var disqM = String((e.parameter.disq || "0")) === "1";
-    if (!ujianIdM || !noM) {
+    var ujianIdM = String(e.parameter.ujian_id || "").trim();
+    var mapelM = String(e.parameter.mapel || "").trim();
+    var noM = normalisasiNoPeserta_(e.parameter.no || e.parameter.no_peserta);
+    var disqM = String(e.parameter.disq || "0") === "1";
+
+    if ((!ujianIdM && !mapelM) || !noM) {
       return ContentService.createTextOutput(JSON.stringify({
         status: "error",
-        message: "ujian_id dan no wajib"
+        message: "ujian_id/mapel dan no wajib diisi"
       })).setMimeType(ContentService.MimeType.JSON);
     }
     try {
       var lockM = LockService.getScriptLock();
       lockM.tryLock(15000);
       try {
-        var dbM = bacaCloudDatabase_(propsM);
-        if (!dbM) dbM = {};
-        if (!dbM.statusSesi) dbM.statusSesi = {};
-        if (!dbM.statusSesi[ujianIdM]) {
-          dbM.statusSesi[ujianIdM] = { submitted: [], disqualified: [] };
-        }
-        var sesiM = dbM.statusSesi[ujianIdM];
-        if (!Array.isArray(sesiM.submitted)) sesiM.submitted = [];
-        if (!Array.isArray(sesiM.disqualified)) sesiM.disqualified = [];
-        var adaSub = sesiM.submitted.some(function(n) { return String(n).toUpperCase() === noM; });
-        if (!adaSub) sesiM.submitted.push(noM);
-        if (disqM) {
-          var adaDisq = sesiM.disqualified.some(function(n) { return String(n).toUpperCase() === noM; });
-          if (!adaDisq) sesiM.disqualified.push(noM);
-        }
-        dbM.cloudUpdatedAt = new Date().toISOString();
-        simpanCloudDatabase_(propsM, dbM);
+        catatStatusSesiCloud_(propsM, ujianIdM, mapelM, noM, disqM, {
+          deviceId: e.parameter.device_id,
+          hwId: e.parameter.hw_id,
+          nama: e.parameter.nama
+        });
       } finally {
         lockM.releaseLock();
       }
@@ -737,7 +1076,45 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Filter keamanan: Sembunyikan soal, esai, dan token untuk ujian yang masih DITUTUP
+    var mergedStatusSesi = JSON.parse(JSON.stringify(db.statusSesi || {}));
+    try {
+      var ssPub = SpreadsheetApp.getActiveSpreadsheet();
+      var daftarUjianArr = db.daftarUjian || [];
+      for (var uIdx = 0; uIdx < daftarUjianArr.length; uIdx++) {
+        var uItem = daftarUjianArr[uIdx];
+        if (!uItem || !uItem.id || !uItem.mapel) continue;
+        var shMapel = ssPub.getSheetByName(String(uItem.mapel).trim() + " (" + String(uItem.kelas || "").trim() + ")") || ssPub.getSheetByName(String(uItem.mapel).trim());
+        if (!shMapel || shMapel.getLastRow() < 2) continue;
+
+        if (!mergedStatusSesi[uItem.id]) {
+          mergedStatusSesi[uItem.id] = { submitted: [], disqualified: [] };
+        }
+        if (!Array.isArray(mergedStatusSesi[uItem.id].submitted)) {
+          mergedStatusSesi[uItem.id].submitted = [];
+        }
+        if (!Array.isArray(mergedStatusSesi[uItem.id].disqualified)) {
+          mergedStatusSesi[uItem.id].disqualified = [];
+        }
+
+        var lrMapel = shMapel.getLastRow();
+        var colCount = Math.min(shMapel.getLastColumn(), 10);
+        var valsMapel = shMapel.getRange(2, 1, lrMapel - 1, colCount).getValues();
+        for (var rm = 0; rm < valsMapel.length; rm++) {
+          var noRow = normalisasiNoPeserta_(valsMapel[rm][1]);
+          if (!noRow) continue;
+          if (mergedStatusSesi[uItem.id].submitted.map(normalisasiNoPeserta_).indexOf(noRow) === -1) {
+            mergedStatusSesi[uItem.id].submitted.push(noRow);
+          }
+          var ketCurang = String(valsMapel[rm][9] || "").toUpperCase();
+          if (ketCurang.indexOf("DISKUALIFIKASI") !== -1) {
+            if (mergedStatusSesi[uItem.id].disqualified.map(normalisasiNoPeserta_).indexOf(noRow) === -1) {
+              mergedStatusSesi[uItem.id].disqualified.push(noRow);
+            }
+          }
+        }
+      }
+    } catch (syncSheetErr) {}
+
     var safeDaftarUjian = (db.daftarUjian || []).map(function(u) {
       if (u.statusBuka === true) {
         return u;
@@ -769,8 +1146,10 @@ function doGet(e) {
       cloudUpdatedAt: db.cloudUpdatedAt || "",
       daftarSiswa: db.daftarSiswa || [],
       daftarUjian: safeDaftarUjian,
-      statusSesi: db.statusSesi || {},
-      statusSesiRev: db.statusSesiRev || 0
+      statusSesi: mergedStatusSesi,
+      statusSesiRev: db.statusSesiRev || 0,
+      lastFreedPeserta: db.lastFreedPeserta || "",
+      lastTransfer: db.lastTransfer || null
     };
 
     return ContentService.createTextOutput(JSON.stringify({
