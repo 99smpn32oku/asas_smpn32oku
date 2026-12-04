@@ -2484,6 +2484,37 @@
         localStorage.setItem(KUNCI_DB_MURID, JSON.stringify(dbSekolah));
       } catch (e) {}
 
+      // Layar "selesai" dibuat sebagai fungsi agar bisa ditampilkan lebih awal pada kasus diskualifikasi
+      const tampilkanLayarSelesaiAkhir = () => {
+        // Rendering teks/nilai dibungkus try/catch agar pergantian layar tetap terjadi walau ada elemen yang gagal diisi
+        try {
+          document.getElementById("selesaiNama").textContent = identitasMurid.nama;
+          document.getElementById("selesaiMapel").textContent = `${paketSoalAktif.mapel} (Kelas ${paketSoalAktif.kelas})`;
+
+          const bolehTampilNilai = (paketSoalAktif.tampilkanNilai !== false) && (dbSekolah.tampilkanNilaiSiswa !== false);
+          const elNilaiPG = document.getElementById("selesaiNilaiPG");
+          const boxPesanRahasia = document.getElementById("pesanNilaiDirahasiakan");
+
+          if (bolehTampilNilai) {
+            elNilaiPG.innerHTML = `${nilaiObjektifSkala100} / 100 <span class="text-xs font-normal text-slate-500">(${Math.round(totalPoinDiperoleh * 10) / 10} dari ${totalBobotObjektif} Poin)</span>`;
+            if (boxPesanRahasia) boxPesanRahasia.classList.add("hidden");
+          } else {
+            elNilaiPG.innerHTML = `<span class="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-xs"><i class="fa-solid fa-lock text-[10px]"></i> Dirahasiakan Pengawas</span>`;
+            if (boxPesanRahasia) boxPesanRahasia.classList.remove("hidden");
+          }
+
+        } catch (errLayar) {
+          console.warn("Gagal mengisi layar selesai:", errLayar);
+        }
+
+        document.getElementById("layarUjian").classList.add("hidden");
+        document.getElementById("layarSelesai").classList.remove("hidden");
+      };
+
+      // Diskualifikasi (pelanggaran ke-3) tidak boleh menunggu jaringan: kunci layar ujian SEKARANG,
+      // lalu kirim jawaban di latar belakang.
+      if (karenaCurang) tampilkanLayarSelesaiAkhir();
+
       const scriptUrl = ambilUrlServerCloud();
       if (scriptUrl) {
         const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
@@ -2530,23 +2561,7 @@
       const storageKey = `cbt_jawaban_${identitasMurid.noPeserta}_${paketSoalAktif.id}`;
       localStorage.removeItem(storageKey);
 
-      document.getElementById("selesaiNama").textContent = identitasMurid.nama;
-      document.getElementById("selesaiMapel").textContent = `${paketSoalAktif.mapel} (Kelas ${paketSoalAktif.kelas})`;
-
-      const bolehTampilNilai = (paketSoalAktif.tampilkanNilai !== false) && (dbSekolah.tampilkanNilaiSiswa !== false);
-      const elNilaiPG = document.getElementById("selesaiNilaiPG");
-      const boxPesanRahasia = document.getElementById("pesanNilaiDirahasiakan");
-
-      if (bolehTampilNilai) {
-        elNilaiPG.innerHTML = `${nilaiObjektifSkala100} / 100 <span class="text-xs font-normal text-slate-500">(${Math.round(totalPoinDiperoleh * 10) / 10} dari ${totalBobotObjektif} Poin)</span>`;
-        if (boxPesanRahasia) boxPesanRahasia.classList.add("hidden");
-      } else {
-        elNilaiPG.innerHTML = `<span class="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-xs"><i class="fa-solid fa-lock text-[10px]"></i> Dirahasiakan Pengawas</span>`;
-        if (boxPesanRahasia) boxPesanRahasia.classList.remove("hidden");
-      }
-
-      document.getElementById("layarUjian").classList.add("hidden");
-      document.getElementById("layarSelesai").classList.remove("hidden");
+      tampilkanLayarSelesaiAkhir();
     }
 
     function kembaliKePortalMuridSetelahSelesai() {
