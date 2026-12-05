@@ -110,6 +110,15 @@
       <!-- SUB-TAB 1: DAFTAR MATA PELAJARAN -->
       <div id="subTabDaftarMapel" class="space-y-3.5">
         
+        <!-- Banner jawaban yang belum terkirim (muncul hanya bila ada antrean) -->
+        <div id="bannerAntreanKirim" class="hidden p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-center justify-between gap-3">
+          <div class="flex items-start gap-2">
+            <i class="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5 shrink-0"></i>
+            <span id="teksBannerAntrean">Ada jawaban yang belum terkirim ke server.</span>
+          </div>
+          <button onclick="jalankanAntrean(true, true)" class="shrink-0 bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg text-[11px] cursor-pointer">Kirim Ulang</button>
+        </div>
+
         <!-- Banner Tombol Muat Ulang (Refresh) untuk Murid -->
         <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3 sm:p-3.5 flex items-center justify-between gap-3 shadow-sm">
           <div class="flex items-center gap-2.5 text-blue-900">
@@ -441,7 +450,7 @@
       <img src="logo.png" alt="SMP Negeri 32 OKU" class="w-16 h-16 object-contain mx-auto drop-shadow-md">
       <div>
         <h2 class="text-xl font-bold text-slate-800">Ujian Telah Selesai!</h2>
-        <p class="text-xs text-slate-500">Jawaban Anda telah berhasil dikirim ke Google Sheets pengawas.</p>
+        <p id="teksStatusKirim" class="text-xs text-slate-500">Jawaban Anda sedang dikirim ke server...</p>
         <span class="text-[10px] text-blue-700 font-bold block mt-1">SMP NEGERI 32 OKU</span>
       </div>
 
@@ -469,6 +478,9 @@
         <i class="fa-solid fa-lock text-amber-600 shrink-0"></i>
         <span>Skor ujian dirahasiakan sesuai ketentuan pengawas sekolah. Hasil pengerjaan Anda telah aman tersimpan.</span>
       </div>
+
+      <!-- Status pengiriman jawaban (diisi dinamis: mengirim / terkirim / belum terkirim) -->
+      <div id="boxStatusKirim" class="hidden rounded-xl p-3 text-[11px] text-left space-y-2"></div>
 
       <button onclick="kembaliKePortalMuridSetelahSelesai()" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-3 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center gap-2">
         <i class="fa-solid fa-arrow-left"></i>
@@ -770,6 +782,10 @@
       statusMuatCloud = ambilUrlServerCloud() ? "memuat" : "lokal";
       muatDatabaseSekolah();
       muatAwalDariCloud();
+
+      // Sisa jawaban yang belum terkirim (mis. halaman sempat ditutup saat offline): tampilkan banner dan coba kirim
+      perbaruiUIStatusKirim();
+      if (antrean.length > 0) jalankanAntrean(true, false);
 
       const checkSetuju = document.getElementById("setujuAturan");
       const btnMulai = document.getElementById("btnMulaiUjian");
@@ -2445,6 +2461,131 @@
 
     function tutupModalKumpul() { document.getElementById("modalKonfirmasiKumpul").classList.add("hidden"); }
 
+    // ===== ANTREAN KIRIM ULANG JAWABAN =====
+    // Jawaban disimpan ke antrean (localStorage) SEBELUM dikirim, dan baru dihapus setelah server mengonfirmasi
+    // ("success", atau "sudah pernah mengirimkan" = sudah tercatat). Server menolak kiriman ganda, jadi aman diulang.
+    const KUNCI_ANTREAN = "cbt_antrean_kirim";
+    let timeoutKirimAwalMs = 20000;
+    let timeoutKirimUlangMs = 30000;
+    let sedangKirimAntrean = false;
+    let idKirimSaatIni = null;      // id antrean untuk pengumpulan yang sedang ditampilkan di layar selesai
+    let antrean = (function () {
+      try {
+        const a = JSON.parse(localStorage.getItem(KUNCI_ANTREAN) || "[]");
+        return Array.isArray(a) ? a : [];
+      } catch (e) { return []; }
+    })();
+
+    function simpanAntrean() {
+      try { localStorage.setItem(KUNCI_ANTREAN, JSON.stringify(antrean)); } catch (e) { /* tetap ada di memori selama halaman terbuka */ }
+    }
+
+    function tambahKeAntrean(payload) {
+      const id = `${payload.ujian_id}|${String(payload.no_peserta).toUpperCase()}`;
+      if (!antrean.some(x => x.id === id)) {
+        antrean.push({ id, payload, dibuat: Date.now(), percobaan: 0, nextAt: 0, terakhirError: "" });
+        simpanAntrean();
+      }
+      return id;
+    }
+
+    function jedaBackoffMs(percobaan) {
+      return Math.min(5000 * Math.pow(2, Math.max(0, percobaan - 1)), 60000) + Math.random() * 2000;
+    }
+
+    async function kirimSatuItemAntrean(item, timeoutMs) {
+      const scriptUrl = ambilUrlServerCloud();
+      if (!scriptUrl) return { ok: false, alasan: "URL server belum diatur" };
+      const body = JSON.stringify(item.payload);
+      const pengendali = new AbortController();
+      const pemicu = setTimeout(() => pengendali.abort(), timeoutMs);
+      try {
+        const resp = await fetch(scriptUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body,
+          keepalive: body.length < 60000,
+          signal: pengendali.signal
+        });
+        const data = await resp.json();
+        if (data && data.status === "success") return { ok: true };
+        if (data && data.status === "error" && /sudah pernah mengirimkan/i.test(String(data.message || ""))) {
+          return { ok: true, duplikat: true };
+        }
+        return { ok: false, alasan: (data && data.message) ? String(data.message) : "Balasan server tidak dikenali" };
+      } catch (e) {
+        return { ok: false, alasan: (e && e.name === "AbortError") ? "Server tidak merespons" : "Tidak ada koneksi internet" };
+      } finally {
+        clearTimeout(pemicu);
+      }
+    }
+
+    // paksa=true: abaikan jeda tunggu antar-percobaan. tunggu=true: bila sedang berjalan, tunggu selesai lalu jalankan.
+    async function jalankanAntrean(paksa = false, tunggu = false) {
+      if (sedangKirimAntrean) {
+        if (!tunggu) return;
+        while (sedangKirimAntrean) await new Promise(r => setTimeout(r, 300));
+      }
+      if (antrean.length === 0) { perbaruiUIStatusKirim(); return; }
+      sedangKirimAntrean = true;
+      perbaruiUIStatusKirim();
+      try {
+        for (const item of [...antrean]) {
+          if (!paksa && item.nextAt && Date.now() < item.nextAt) continue;
+          const hasil = await kirimSatuItemAntrean(item, item.percobaan === 0 ? timeoutKirimAwalMs : timeoutKirimUlangMs);
+          if (hasil.ok) {
+            antrean = antrean.filter(x => x.id !== item.id);
+          } else {
+            item.percobaan = (item.percobaan || 0) + 1;
+            item.terakhirError = hasil.alasan;
+            item.nextAt = Date.now() + jedaBackoffMs(item.percobaan);
+          }
+          simpanAntrean();
+          perbaruiUIStatusKirim();
+        }
+      } finally {
+        sedangKirimAntrean = false;
+        perbaruiUIStatusKirim();
+      }
+    }
+
+    function perbaruiUIStatusKirim() {
+      // 1) Banner di lobby: jumlah jawaban yang belum terkirim
+      const banner = document.getElementById("bannerAntreanKirim");
+      if (banner) {
+        if (antrean.length > 0) {
+          banner.classList.remove("hidden");
+          document.getElementById("teksBannerAntrean").textContent =
+            `${antrean.length} jawaban ujian belum terkirim ke server. Jangan hapus data browser; sistem mencoba ulang otomatis.`;
+        } else {
+          banner.classList.add("hidden");
+        }
+      }
+      // 2) Layar selesai: status pengumpulan yang baru saja dilakukan
+      const box = document.getElementById("boxStatusKirim");
+      const teks = document.getElementById("teksStatusKirim");
+      if (!box || !teks || !idKirimSaatIni) return;
+      const item = antrean.find(x => x.id === idKirimSaatIni);
+      box.classList.remove("hidden");
+      if (!item) {
+        teks.textContent = "Jawaban Anda telah berhasil dikirim ke Google Sheets pengawas.";
+        box.className = "rounded-xl p-3 text-[11px] text-left bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center gap-2";
+        box.innerHTML = '<i class="fa-solid fa-circle-check text-emerald-600"></i><span>Jawaban sudah tersimpan di server.</span>';
+      } else if (sedangKirimAntrean) {
+        teks.textContent = "Jawaban Anda sedang dikirim ke server...";
+        box.className = "rounded-xl p-3 text-[11px] text-left bg-blue-50 border border-blue-200 text-blue-800 flex items-center gap-2";
+        box.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-blue-600"></i><span>Mengirim jawaban ke server...</span>';
+      } else {
+        teks.textContent = "Jawaban Anda tersimpan di perangkat dan belum sampai ke server.";
+        box.className = "rounded-xl p-3 text-[11px] text-left bg-amber-50 border border-amber-300 text-amber-900 space-y-2";
+        box.innerHTML = `<div class="flex items-start gap-2"><i class="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5"></i><span><b>Jawaban belum terkirim.</b> Jangan tutup halaman ini dan jangan hapus data browser. Sistem mencoba ulang otomatis; pastikan sinyal internet ada.${item.terakhirError ? ` <span class="text-amber-700">(${item.terakhirError})</span>` : ""}</span></div><button onclick="jalankanAntrean(true, true)" class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg cursor-pointer">Kirim Ulang Sekarang</button>`;
+      }
+    }
+
+    // Percobaan berkala (hanya bekerja bila ada antrean) + segera saat koneksi kembali
+    setInterval(() => { if (antrean.length > 0) jalankanAntrean(false, false); }, 10000);
+    window.addEventListener("online", () => { if (antrean.length > 0) jalankanAntrean(true, false); });
+
     async function eksekusiKumpulJawaban(karenaCurang = false, alasan = "") {
       if (sudahSubmit) return;
 
@@ -2590,6 +2731,7 @@
       } catch (e) {}
 
       const scriptUrl = ambilUrlServerCloud();
+      idKirimSaatIni = null;
       if (scriptUrl) {
         const ujianIdMark = encodeURIComponent(paketSoalAktif.id || "");
         const mapelMark = encodeURIComponent(mapelLengkap);
@@ -2598,29 +2740,18 @@
         const sep = scriptUrl.includes("?") ? "&" : "?";
         const urlMark = `${scriptUrl}${sep}action=mark_status&ujian_id=${ujianIdMark}&mapel=${mapelMark}&no=${noMark}&disq=${disqMark}&device_id=${encodeURIComponent(deviceIdSubmit)}&hw_id=${encodeURIComponent(hwIdSubmit)}&nama=${encodeURIComponent(identitasMurid.nama)}&_t=${Date.now()}`;
 
-        const janjiMark = fetch(urlMark, {
+        // 1) Simpan ke antrean DULU agar tidak hilang bila sinyal putus atau halaman ditutup
+        idKirimSaatIni = tambahKeAntrean(payload);
+
+        // 2) mark_status: upaya tambahan (server juga mencatat status saat jawaban diterima), tidak ditunggu
+        fetch(urlMark, {
           method: "GET",
           cache: "no-store",
           keepalive: true
         }).catch(() => {});
 
-        const janjiPost = fetch(scriptUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(payload),
-          keepalive: true
-        }).catch(async () => {
-          try {
-            await fetch(scriptUrl, {
-              method: "POST",
-              mode: "no-cors",
-              headers: { "Content-Type": "text/plain;charset=utf-8" },
-              body: JSON.stringify(payload)
-            });
-          } catch (e2) {}
-        });
-
-        await Promise.allSettled([janjiMark, janjiPost]);
+        // 3) Percobaan pertama langsung (dengan batas waktu); bila gagal, antrean mencoba ulang otomatis
+        await jalankanAntrean(true, true);
       }
 
       // Tetap pertahankan kunci perangkat di perangkat ini setelah selesai agar tidak bisa dipakai teman
@@ -2652,6 +2783,7 @@
 
       document.getElementById("layarUjian").classList.add("hidden");
       document.getElementById("layarSelesai").classList.remove("hidden");
+      perbaruiUIStatusKirim();
     }
 
     function kembaliKePortalMuridSetelahSelesai() {
