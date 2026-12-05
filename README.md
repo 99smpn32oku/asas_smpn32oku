@@ -28,6 +28,7 @@ Poin penting:
 
 - **Database ujian di cloud** (paket soal, jadwal, daftar siswa, status buka/tutup, pengaturan) disimpan sebagai JSON di **sheet tersembunyi `__CBT_CLOUD_DB__`** pada spreadsheet yang sama dengan rekap nilai. *Jangan hapus atau menyunting sheet ini secara manual.*
 - **Sandi admin server** disimpan di `PropertiesService` (ScriptProperties) Apps Script, bukan di spreadsheet dan bukan di HTML.
+- **Admin dipakai dari satu perangkat.** Server hanya menyimpan **satu sesi admin aktif** (token 6 jam). Login admin dari perangkat lain mengambil alih sesi tersebut, sehingga perangkat sebelumnya akan menerima pesan sesi tidak valid saat sinkron dan perlu login ulang. Gunakan satu laptop TU sebagai perangkat admin.
 - **Ikatan sesi & perangkat peserta** (`activeSessions`, `activeDevices`) dan status selesai/diskualifikasi juga disimpan di database cloud tersebut.
 - **Data kerja Admin & Guru** tersimpan di `localStorage` browser. Karena `localStorage` terikat per-browser dan per-alamat (domain), **admin.html dan guru.html harus dibuka di browser dan domain yang sama** (mis. keduanya dari alamat GitHub Pages yang sama di laptop TU). Setelah mengubah soal di `guru.html`, tekan **Sinkron Cloud** di `admin.html` agar perubahan sampai ke HP murid.
 - **Penyimpanan browser dipisah per peran.** Data kerja Admin/Guru memakai kunci `cbt_master_sekolah`, sedangkan `index.html` menyimpan salinan data murid di kunci terpisah `cbt_public_db_murid` (dan `cbt_jadwal_gambar_murid`). Hal ini penting karena salinan untuk murid sudah **dipangkas server** (soal dan token ujian berstatus DITUTUP dikosongkan). Dengan kunci terpisah, membuka `index.html` di browser yang sama dengan admin tidak lagi menimpa soal milik admin menjadi "0 Soal".
@@ -79,7 +80,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
   };
   ```
   Semua HP murid yang membuka link GitHub Pages langsung terhubung tanpa setting manual.
-- **Alternatif: link `?gas=`** — di `admin.html` (tab Pengaturan Terpusat) tersedia kolom *link portal murid auto-sync* berbentuk `.../index.html?gas=<URL Apps Script>`. Saat dibuka pertama kali, URL disimpan di browser murid lalu parameter dihapus dari address bar. Link ini juga mendukung parameter `?server=`.
+- **Alternatif: link `?gas=`** — di `admin.html` (tab *Google Sheets & Backup Database*) tersedia kolom *link portal murid auto-sync* berbentuk `.../index.html?gas=<URL Apps Script>`. Saat dibuka pertama kali, URL disimpan di browser murid lalu parameter dihapus dari address bar. Link ini juga mendukung parameter `?server=`.
 
 > 🔄 Jika URL Web App berubah (membuat penerapan baru), perbarui `config.js` dan tekan **Muat Ulang** di HP murid. HP yang pernah membuka link `?gas=` menyimpan URL lama di browsernya dan harus dibuka ulang dengan link baru.
 
@@ -91,11 +92,11 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 
 ### Langkah 4 — Buat sandi admin & sinkron pertama
 1. Buka `admin.html`. Saat pertama kali, sistem meminta **membuat sandi admin sendiri** (minimal 6 karakter). Tidak ada sandi bawaan.
-2. Isi kolom **URL Google Apps Script** pada form pembuatan sandi (atau pada kolom **Webhook URL Google Apps Script (Induk)** di tab Pengaturan, atau lewat `config.js`). Jika URL terisi, sandi otomatis didaftarkan ke server. Saat masuk dari laptop/perangkat baru, tempel URL Web App pada bagian **"Hubungkan URL Server Apps Script"** di layar login.
+2. Isi kolom **URL Google Apps Script** pada form pembuatan sandi (atau pada kolom **Webhook URL Google Apps Script (Induk)** di tab *Google Sheets & Backup Database*, atau lewat `config.js`). Jika URL terisi, sandi otomatis didaftarkan ke server. Bila URL server berubah pada perangkat yang sudah punya sandi, tempel URL baru pada bagian **"Masuk dari perangkat baru? Hubungkan URL Server Apps Script"** di layar login.
 3. Isi data (soal, jadwal, daftar siswa), lalu tekan **Sinkron Cloud**.
 
 ### Memperbarui aplikasi setelah deploy
-`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v15`; naikkan menjadi `v16`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
+`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v17`; naikkan menjadi `v18`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
 
 ---
 
@@ -104,7 +105,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 ### 1. Bagi Staff Tata Usaha (Admin) — [admin.html](admin.html)
 - **Keamanan Akses Admin (Zero-Hardcode Password):**
   - Tidak ada sandi bawaan di HTML. Saat pertama kali dibuka, Admin TU membuat sandi sendiri. Di browser, sandi diverifikasi memakai hash **PBKDF2-SHA256** (100.000 iterasi + *salt* acak). Jika terhubung ke cloud, sandi juga didaftarkan ke server Google Apps Script dan disimpan di `PropertiesService` sebagai hash **SHA-256 dengan salt** (bukan PBKDF2).
-  - **Membuka admin dari perangkat/browser baru:** sandi tidak perlu dibuat ulang. Jika URL Apps Script sudah terpasang (lewat `config.js` atau tersimpan di browser), `admin.html` memeriksa ke server (`admin_auth_status`); bila sandi sudah ada di server, yang tampil adalah **layar login**, bukan pembuatan sandi. Pembuatan sandi hanya ditawarkan bila server memang belum punya sandi atau URL server belum terpasang. Jika server tidak terjangkau, layar login tetap tampil dengan peringatan (agar tidak membuat sandi lokal yang berbeda dari server). Setelah login berhasil, data sandi lokal perangkat itu dibuat otomatis dari sandi yang sama.
+  - **Membuka admin dari perangkat/browser baru** (misalnya setelah data browser dibersihkan): data sandi lokal tersimpan per-browser, sehingga layar *"Buat Sandi"* akan muncul lagi. **Jangan membuat sandi yang berbeda.** Isi **sandi admin yang sama dengan yang sudah ada di server** dan pastikan URL Apps Script terisi (otomatis dari `config.js`). Sandi yang sama diterima server saat sinkron; sandi yang berbeda membuat sandi lokal tidak cocok dengan server, dan sinkron Cloud akan ditolak. Ingat bahwa login di perangkat baru menggantikan sesi di perangkat lama.
   - Login memprioritaskan verifikasi server; jika server tidak terjangkau (offline), aplikasi memakai verifikasi lokal PBKDF2.
   - **Anti-Brute-Force:** 5x salah → akses dikunci 5 menit (dihitung di server, serta di browser untuk verifikasi lokal).
   - **Sesi admin ke server** berupa token yang berlaku 6 jam; aksi sensitif (sinkron, tarik data, alihkan nilai, cek status pengerjaan) menolak permintaan tanpa sesi/sandi valid.
@@ -127,6 +128,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 - **Jadwal Ujian Resmi (Gambar Kepala Sekolah):** screenshot/foto jadwal bertanda tangan Kepala Sekolah, lalu `Ctrl + V` di tab jadwal. Setelah **Sinkron Cloud**, jadwal tampil di HP murid. *(Gambar disimpan sebagai data di database cloud; gunakan gambar yang tidak terlalu besar agar sinkron tetap cepat.)*
 - **Pencadangan Database (.json):** unduh seluruh arsip ujian dalam 1 file JSON. Disarankan rutin mencadangkan sebelum hari ujian.
 - **Status Pengerjaan Real-time:** admin dapat menarik status "sudah mengumpulkan / diskualifikasi" langsung dari Google Sheets sebagai sumber data paling andal.
+- **Peserta Sedang Aktif:** kartu di tab *Data Peserta Ujian (Siswa)* dengan tombol **Muat Peserta Aktif** menampilkan peserta yang sudah menekan Mulai dan belum selesai, dikelompokkan per ujian (No. Peserta, Nama, Kelas, waktu masuk terakhir, status, dan 4 karakter terakhir ID HP). Datanya dibaca dari catatan sesi aktif di server; peserta yang sudah mengumpulkan atau didiskualifikasi (menurut status sesi maupun sheet nilai) otomatis tidak ditampilkan. Daftar **tidak diperbarui otomatis** (tekan tombol untuk memuat ulang). Karena tidak ada pemantauan langsung, peserta yang HP-nya mati atau keluar tetap tampil dengan tanda *"Melewati batas waktu"* setelah durasi ujian terlampaui; "waktu masuk terakhir" bertambah bila peserta masuk kembali. Gunakan **Buka Kunci / Reset Murid Ini** untuk membebaskan nomor yang macet.
 
 ### 2. Bagi Siswa (Android & iPhone) — [index.html](index.html)
 - **Lobby Siswa:** murid memilih kelas (mis. *Kelas VII A*).
@@ -141,9 +143,9 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 - **Lembar Kerja Ujian (CBT):**
   - Banner identitas permanen (Nama + No. Peserta) di bar atas agar pengawas dapat mencocokkan identitas.
   - Mendukung PG Biasa, PG Kompleks (>1 jawaban), Menjodohkan (grid dinilai per baris), dan Esai.
-  - **Anti-curang:** berpindah tab / aplikasi kehilangan fokus dihitung sebagai pelanggaran; **pelanggaran ke-3** → ujian terkunci permanen dan dikumpulkan otomatis (status diskualifikasi dikirim ke cloud).
+  - **Anti-curang:** berpindah tab / aplikasi kehilangan fokus dihitung sebagai pelanggaran; **pelanggaran ke-3** → ujian terkunci permanen dan dikumpulkan otomatis (status diskualifikasi dikirim ke cloud, nilai dan catatan pelanggaran masuk ke Google Sheets). Peserta yang dimuat ulang tidak dapat masuk lagi. Layar "selesai" baru tampil setelah permintaan ke server selesai, sehingga bila server lambat, layar bisa tertahan beberapa saat sementara data tetap terkirim di latar belakang.
   - Timer mundur otomatis.
-  - Progres dan jawaban tersimpan di `localStorage` HP sehingga tahan sinyal putus/kuota habis.
+  - Progres dan jawaban tersimpan di `localStorage` HP sehingga tahan sinyal putus **selama mengerjakan**. Catatan: bila sinyal putus tepat saat menekan Kumpul, pengiriman ke server dapat gagal tanpa pesan error sementara HP tetap menandai peserta selesai. Pastikan sinyal ada saat mengumpulkan, dan cek Google Sheets setelah ujian.
 - **Pengiriman Jawaban:** jawaban dikirim ke Google Apps Script dan masuk ke **sheet per mata pelajaran** di spreadsheet (header dibuat otomatis, termasuk rincian jawaban per soal dan kolom esai). Server menolak pengiriman ganda untuk nomor peserta yang sama pada mapel yang sama. Kolom *Nilai Esai* diisi manual oleh guru dan *Total Nilai* dihitung otomatis lewat rumus.
 
 ### 3. Bagi Guru Pembuat Soal — [guru.html](guru.html)
@@ -168,7 +170,11 @@ Ikatan peserta ↔ perangkat disimpan **di server** (database cloud: `activeSess
    - Peserta yang kembali ke HP-nya sendiri (termasuk setelah data browser dibersihkan) selalu diizinkan.
 2. **Nomor didiskualifikasi** atau **sudah mengumpulkan** menurut status sesi di cloud (`blocked`).
 3. **Nomor sudah ada di sheet nilai** mapel tersebut (`blocked`), sebagai sumber paling andal.
-4. **Nomor sedang aktif di perangkat lain** (`session_in_use`), untuk mencegah sabotase nomor teman.
+4. **Nomor sedang aktif di perangkat lain** (`session_in_use`): saat peserta menekan **Mulai Mengerjakan**, server mencatat nomor itu sebagai **sedang aktif** pada perangkat tersebut (per ujian). Setelah itu, perangkat lain yang mencoba memakai nomor yang sama ditolak, baik saat mengetik nomor maupun saat menekan Mulai. Pengecekan dan pencatatan berjalan di bawah kunci server sehingga dua HP yang menekan Mulai bersamaan tidak bisa sama-sama lolos.
+   - **Browser yang sama:** diizinkan (peserta masuk kembali di HP-nya).
+   - **HP bermodel sama atau data browser dibersihkan** (hw_id sama, browser berbeda): mengikuti saklar **Toleransi HP Bermodel Sama**. Nonaktif (default): ditolak dengan pesan agar meminta Pengawas/Admin membuka kunci peserta. Aktif: diizinkan, artinya perlindungan nomor aktif terhadap HP kembar ikut longgar.
+   - **HP lain model:** ditolak.
+   - **Batasan:** pencatatan berlaku **per ujian** (nomor yang aktif di Matematika tidak menghalangi nomor itu dipakai di perangkat lain untuk IPA), dan tidak ada pelepasan otomatis bila HP peserta rusak: gunakan **Buka Kunci / Reset Murid Ini** di admin atau buka kunci pengawas. Parameter `override` dikirim oleh HP dan PIN pengawas diverifikasi di HP, sehingga murid yang memanipulasi permintaan dapat melewati pemeriksaan ini (lihat Catatan Keamanan).
 
 Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci lokal.
 
@@ -180,7 +186,7 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
 
 ### Buka kunci
 - **Pengawas di HP:** tombol **Buka Kunci Pengawas** + PIN Pengawas. Setelah PIN benar, HP memanggil `proctor_unlock_device` untuk menghapus ikatan perangkat itu di server.
-- **Admin TU:** **Reset Kunci Perangkat HP** (tanpa menghapus nilai) atau **Reset Seluruh Sesi Peserta** (menghapus seluruh `activeSessions`/`activeDevices` dan status sesi).
+- **Admin TU:** **Reset Kunci Perangkat HP** (tab Data Siswa) atau **Reset Kunci Perangkat HP Saja** (tab *Google Sheets & Backup Database*), tanpa menghapus nilai, atau **Reset Seluruh Sesi Peserta** (menghapus seluruh `activeSessions`/`activeDevices` dan status sesi).
 
 ---
 
@@ -190,6 +196,7 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
   - Hanya PIN yang diatur sekolah yang diterima di HP (PIN cadangan `32OKU`/`ADMIN32` yang dulu tertanam di `index.html` sudah dihapus). Jika admin belum mengisi PIN, nilai bawaan `32OKU` yang berlaku.
   - PIN **ikut terkirim ke HP murid** dalam data publik (`get_public_db`) dan **diverifikasi di HP, bukan di server**. Endpoint `proctor_unlock_device` di `Code.gs` sendiri tidak meminta PIN/sandi, sehingga orang yang tahu URL Web App dan parameter-nya secara teknis dapat membuka ikatan perangkat. Jangan menyebarkan URL Web App di luar kebutuhan, dan tetap andalkan pengawasan langsung.
 - **Sidik jari perangkat bukan ID unik mutlak.** Browser tidak dapat membaca IMEI/serial HP, jadi HP bermodel sama bisa memiliki `hw_id` yang sama. Itu sebabnya ikatan juga memakai ID acak per-browser, dan kasus ambigu ditangani lewat verifikasi pengawas atau toleransi (lihat "Kunci Perangkat & Alihkan Nilai"). Konsekuensi yang tidak bisa dihilangkan sepenuhnya: murid yang sengaja memakai **mode samaran atau menghapus seluruh data situs** pada HP yang sama akan dianggap kasus ambigu, sehingga bila toleransi diaktifkan ia bisa lolos. Pada mode default (verifikasi pengawas), pengawas dapat menolaknya setelah melihat nama peserta yang tercatat di layar.
+- **Pengiriman jawaban saat offline.** Bila HP tidak punya koneksi tepat ketika peserta menekan Kumpul, permintaan ke server gagal tanpa pesan dan tidak ada antrean kirim ulang otomatis; HP tetap menandai peserta selesai dan jawaban lokal dihapus. Minta peserta memastikan sinyal sebelum mengumpulkan, dan cocokkan daftar peserta di Google Sheets dengan daftar hadir setelah ujian.
 - **Anti-curang** berbasis deteksi browser (pindah tab/hilang fokus) dan tidak bisa mencegah kecurangan di luar perangkat (mis. membuka buku atau memakai HP lain).
 - **Sandi admin** dikirim ke Apps Script lewat HTTPS untuk diverifikasi di server. Gunakan sandi yang kuat dan unik, dan jangan membagikan URL admin kepada murid.
 - URL Web App di `config.js` bersifat publik (tertanam di frontend). Perlindungan data bergantung pada pemeriksaan sesi admin di `Code.gs`, bukan kerahasiaan URL.
@@ -214,7 +221,7 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
    - **Anti-Salah Jenjang:** nomor `03-001` (Hendra, VIII B) ditolak pada ujian Kelas VII.
    - **Penguncian Perangkat:** setelah `01-001` selesai di sebuah HP, memasukkan nomor lain (`01-002`) pada HP yang sama ditolak: *"PERANGKAT SUDAH TERIKAT PESERTA LAIN"*.
      - **Buka kunci oleh pengawas:** klik **"Buka Kunci Pengawas"** di HP lalu masukkan PIN Pengawas (default `32OKU`). Token ujian sengaja tidak bisa dipakai untuk membuka kunci.
-     - **Buka kunci oleh Admin TU:** tombol **"Reset Kunci Perangkat HP"** di `admin.html` (tab Pengaturan dan tab Data Siswa).
+     - **Buka kunci oleh Admin TU:** tombol **"Reset Kunci Perangkat HP"** (tab Data Siswa) atau **"Reset Kunci Perangkat HP Saja"** (tab *Google Sheets & Backup Database*) di `admin.html`.
 3. Cek spreadsheet: sheet baru per mata pelajaran muncul otomatis berisi nilai murid yang sudah mengumpulkan.
 4. Sebelum hari ujian sebenarnya, gunakan **Reset Seluruh Sesi Peserta** di `admin.html` untuk membersihkan status simulasi (sesi, pelanggaran, diskualifikasi, kunci perangkat). Hapus juga baris uji coba di sheet nilai agar tidak terbaca sebagai "sudah mengumpulkan".
 
@@ -228,11 +235,10 @@ Bila server tidak terjangkau (offline), pengecekan dilewati dan HP memakai kunci
 | Ujian muncul tetapi soal kosong / terkunci | Status ujian masih **DITUTUP**. Ubah ke **DIBUKA** lalu Sinkron Cloud. |
 | Perubahan kode/`config.js` tidak muncul di HP murid | Cache Service Worker. Naikkan `CACHE_NAME` di `sw.js`, lalu muat ulang (atau hapus data situs di HP). |
 | Perubahan `Code.gs` tidak berlaku | Buat **versi baru** pada penerapan Web App (Terapkan → Kelola penerapan → Edit → Versi baru). |
-| Admin "sesi tidak valid / kedaluwarsa" | Sesi server berlaku 6 jam atau sandi berubah. Kunci lalu login ulang. |
-| Admin di perangkat baru diminta "buat sandi" | Penyebab lama: layar ditentukan hanya dari data lokal browser. Sekarang server diperiksa lebih dulu. Pastikan `config.js` berisi URL Apps Script yang benar agar `admin.html` dapat menghubungi server. Bila lupa sandi, hapus properti `CBT_ADMIN_AUTH_JSON` pada Apps Script (Project Settings → Script Properties), lalu buat sandi baru. |
+| Admin "sesi tidak valid / kedaluwarsa" | Sesi server berlaku 6 jam, sandi berubah, atau admin login dari perangkat lain (hanya satu sesi admin aktif; yang login terakhir yang berlaku). Kunci lalu login ulang di perangkat ini. |
 | Admin terkunci 5 menit | 5x salah sandi. Tunggu hitung mundur selesai. |
 | Soal yang diedit di guru tidak muncul di HP murid | Belum **Sinkron Cloud** di `admin.html`, atau guru memakai browser/alamat berbeda dari admin sehingga `localStorage` tidak sama. |
-| Soal ujian yang DITUTUP tampil "0 Soal" di komputer admin | Penyebab lama: `index.html` menimpa `cbt_master_sekolah` dengan salinan murid yang sudah dipangkas. Sudah diperbaiki (kunci dipisah). Untuk memulihkan data yang terlanjur kosong: di `admin.html` tekan **Tarik dari Cloud** (soal di cloud tetap aman berkat anti-timpa), lalu muat ulang HP/tab murid. Di HP murid, ujian yang ditutup memang menampilkan "Soal disembunyikan". |
+| Soal ujian yang DITUTUP tampil "0 Soal" di komputer admin | Penyebab lama: `index.html` menimpa `cbt_master_sekolah` dengan salinan murid yang sudah dipangkas. Sudah diperbaiki (kunci dipisah). Untuk memulihkan data yang terlanjur kosong: di `admin.html` tekan **Tarik Data dari Cloud** (soal di cloud tetap aman berkat anti-timpa), lalu muat ulang HP/tab murid. Di HP murid, ujian yang ditutup memang menampilkan "Soal disembunyikan". |
 | Murid melihat "Perangkat perlu diverifikasi pengawas" | HP bermodel sama dengan HP peserta lain (atau data browser dibersihkan). Pengawas memverifikasi lewat PIN, atau Admin mengaktifkan **Toleransi HP Bermodel Sama** bila banyak HP kembar. |
 | Murid ditolak: "perangkat sudah terikat dengan peserta lain" | Browser/HP yang sama persis sudah terikat nomor lain. Bila memang HP pinjaman/shift 2, buka kunci lewat PIN Pengawas atau **Reset Kunci Perangkat HP** di admin. |
 | Murid ditolak: "nomor peserta sedang aktif di perangkat lain" | Nomor itu sudah diklaim di HP lain (HP rusak/ganti HP). Pengawas membuka kunci, atau Admin memakai **Buka Kunci / Reset Murid Ini**. |

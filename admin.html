@@ -326,6 +326,25 @@
         </div>
       </div>
 
+      <!-- Card Peserta Sedang Aktif -->
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
+        <div class="flex items-center justify-between flex-wrap gap-3">
+          <div class="space-y-0.5">
+            <h3 class="text-xs font-bold text-slate-900 flex items-center gap-2">
+              <i class="fa-solid fa-user-clock text-emerald-600"></i> Peserta Sedang Aktif (Sudah Menekan Mulai)
+            </h3>
+            <p class="text-[11px] text-slate-500 max-w-2xl leading-relaxed">
+              Nomor yang tercatat aktif di server dan belum mengumpulkan atau didiskualifikasi. Tidak ada pemantauan langsung, jadi peserta yang HP-nya mati atau keluar tetap tampil sampai selesai; tandanya "Melewati batas waktu".
+            </p>
+          </div>
+          <button id="btnMuatPesertaAktif" onclick="muatPesertaAktif()" class="bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold py-2 px-3.5 rounded-xl text-xs flex items-center gap-2 transition cursor-pointer">
+            <i id="iconMuatPesertaAktif" class="fa-solid fa-rotate text-emerald-600"></i>
+            <span id="teksMuatPesertaAktif">Muat Peserta Aktif</span>
+          </button>
+        </div>
+        <div id="hasilPesertaAktif" class="text-xs text-slate-500 italic">Tekan "Muat Peserta Aktif" untuk melihat daftar terbaru.</div>
+      </div>
+
       <!-- Card Kelola Data Siswa -->
       <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
         
@@ -2759,6 +2778,103 @@
         return `<span class="text-slate-400 italic text-[11px]">Belum ada aktivitas</span>`;
       }
       return `<div class="flex flex-wrap gap-1">${catatan.join('')}</div>`;
+    }
+
+    // Daftar peserta yang sudah menekan Mulai dan belum selesai (dibaca dari catatan sesi aktif di server)
+    function escHtmlAktif(t) {
+      return String(t == null ? "" : t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    async function muatPesertaAktif() {
+      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+      const kotak = document.getElementById("hasilPesertaAktif");
+      if (!gasUrl) {
+        alert("URL Google Apps Script belum diisi!");
+        return;
+      }
+      const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+      if (!sessionToken && !adminPassMem) {
+        alert("Silakan kunci & login ulang terlebih dahulu agar sesi Cloud aktif.");
+        return;
+      }
+
+      const btn = document.getElementById("btnMuatPesertaAktif");
+      const icon = document.getElementById("iconMuatPesertaAktif");
+      const teks = document.getElementById("teksMuatPesertaAktif");
+      if (btn) btn.disabled = true;
+      if (icon) icon.className = "fa-solid fa-spinner fa-spin text-emerald-600";
+      if (teks) teks.textContent = "Mengambil...";
+
+      try {
+        const res = await panggilServerAuthGas(gasUrl, {
+          action: "admin_get_active_sessions",
+          sessionToken,
+          password: adminPassMem
+        });
+
+        if (res.status === "unauthorized") {
+          sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
+          alert(res.message || "Sesi kedaluwarsa. Silakan login ulang.");
+          return;
+        }
+        if (res.status !== "success") {
+          throw new Error(res.message || "Gagal mengambil daftar peserta aktif");
+        }
+
+        const sekarang = Number(res.sekarang) || Date.now();
+        const jamLokal = new Date(sekarang).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        const daftarUjian = res.ujian || [];
+        let total = 0;
+        daftarUjian.forEach(u => { total += (u.peserta || []).length; });
+
+        if (total === 0) {
+          kotak.className = "text-xs text-slate-500 italic";
+          kotak.innerHTML = `Tidak ada peserta aktif saat ini. <span class="not-italic text-slate-400">(diperbarui ${jamLokal})</span>`;
+        } else {
+          kotak.className = "space-y-3 text-xs";
+          kotak.innerHTML = `<div class="text-[11px] text-slate-500">Total <b class="text-slate-800">${total}</b> peserta aktif <span class="text-slate-400">(diperbarui ${jamLokal})</span></div>` +
+            daftarUjian.map(u => {
+              const baris = (u.peserta || []).map(ps => {
+                const masukTxt = ps.masuk ? new Date(ps.masuk).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) : "-";
+                const lalu = ps.masuk ? Math.max(0, Math.round((sekarang - ps.masuk) / 60000)) : null;
+                const badge = ps.lewatWaktu
+                  ? `<span class="bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-bold">Melewati batas waktu</span>`
+                  : `<span class="bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full text-[10px] font-bold">Mengerjakan</span>`;
+                return `<tr class="border-t border-slate-100">
+                  <td class="p-2 font-mono font-bold text-slate-800">${escHtmlAktif(ps.noPeserta)}</td>
+                  <td class="p-2 text-slate-800">${escHtmlAktif(ps.nama) || '<span class="text-slate-400">-</span>'}</td>
+                  <td class="p-2 text-slate-600">${escHtmlAktif(ps.kelas) || "-"}</td>
+                  <td class="p-2 text-slate-600">${masukTxt}${lalu !== null ? ` <span class="text-slate-400">(${lalu} mnt lalu)</span>` : ""}</td>
+                  <td class="p-2">${badge}</td>
+                  <td class="p-2 font-mono text-[10px] text-slate-400">${escHtmlAktif(ps.perangkat) || "-"}/${escHtmlAktif(ps.hw) || "-"}</td>
+                </tr>`;
+              }).join("");
+              return `<div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="bg-slate-50 px-3 py-2 flex items-center justify-between flex-wrap gap-2">
+                  <span class="font-bold text-slate-800">${escHtmlAktif(u.mapel)} <span class="text-slate-500 font-medium">(${escHtmlAktif(u.kelas)})</span></span>
+                  <span class="text-[11px] text-slate-500">${(u.peserta || []).length} aktif • durasi ${u.durasi || "-"} menit • ${u.statusBuka ? "DIBUKA" : "DITUTUP"}</span>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead><tr class="text-[10px] uppercase text-slate-500">
+                      <th class="p-2">No. Peserta</th><th class="p-2">Nama</th><th class="p-2">Kelas</th><th class="p-2">Masuk terakhir</th><th class="p-2">Status</th><th class="p-2">HP (id/hw)</th>
+                    </tr></thead>
+                    <tbody>${baris}</tbody>
+                  </table>
+                </div>
+              </div>`;
+            }).join("") +
+            `<p class="text-[10px] text-slate-400">"Masuk terakhir" adalah saat peserta terakhir menekan Mulai (bertambah bila peserta masuk kembali). Untuk membebaskan nomor yang macet, gunakan <b>Buka Kunci / Reset Murid Ini</b> di tabel siswa di bawah.</p>`;
+        }
+
+        if (teks) teks.textContent = "Muat Peserta Aktif";
+      } catch (e) {
+        alert("Gagal memuat peserta aktif: " + (e.message === "TIMEOUT" ? "server tidak merespons." : e.message));
+        if (teks) teks.textContent = "Muat Peserta Aktif";
+      } finally {
+        if (btn) btn.disabled = false;
+        if (icon) icon.className = "fa-solid fa-rotate text-emerald-600";
+      }
     }
 
     // Ambil status pengerjaan langsung dari Google Sheets (sumber paling andal)
