@@ -2556,7 +2556,7 @@
         if (antrean.length > 0) {
           banner.classList.remove("hidden");
           document.getElementById("teksBannerAntrean").textContent =
-            `${antrean.length} jawaban ujian belum terkirim ke server. Jangan hapus data browser; sistem mencoba ulang otomatis.`;
+            `${antrean.length} jawaban ujian belum terkirim ke server. Sistem mencoba ulang otomatis; pastikan sinyal internet Anda baik.`;
         } else {
           banner.classList.add("hidden");
         }
@@ -2578,7 +2578,7 @@
       } else {
         teks.textContent = "Jawaban Anda tersimpan di perangkat dan belum sampai ke server.";
         box.className = "rounded-xl p-3 text-[11px] text-left bg-amber-50 border border-amber-300 text-amber-900 space-y-2";
-        box.innerHTML = `<div class="flex items-start gap-2"><i class="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5"></i><span><b>Jawaban belum terkirim.</b> Jangan tutup halaman ini dan jangan hapus data browser. Sistem mencoba ulang otomatis; pastikan sinyal internet ada.${item.terakhirError ? ` <span class="text-amber-700">(${item.terakhirError})</span>` : ""}</span></div><button onclick="jalankanAntrean(true, true)" class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg cursor-pointer">Kirim Ulang Sekarang</button>`;
+        box.innerHTML = `<div class="flex items-start gap-2"><i class="fa-solid fa-triangle-exclamation text-amber-600 mt-0.5"></i><span><b>Jawaban belum terkirim.</b> Jangan tutup halaman ini. Sistem mencoba ulang otomatis; pastikan sinyal internet Anda baik.${item.terakhirError ? ` <span class="text-amber-700">(${item.terakhirError})</span>` : ""}</span></div><button onclick="jalankanAntrean(true, true)" class="bg-amber-600 hover:bg-amber-700 text-white font-bold px-3 py-1.5 rounded-lg cursor-pointer">Kirim Ulang Sekarang</button>`;
       }
     }
 
