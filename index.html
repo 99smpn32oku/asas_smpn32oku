@@ -15,6 +15,36 @@
 
   <!-- Tailwind CSS & Icons -->
   <script src="config.js"></script>
+
+  <!-- Apps Script mengalihkan ke domain kedua: sambungkan lebih awal agar permintaan pertama lebih cepat -->
+  <link rel="preconnect" href="https://script.google.com" crossorigin>
+  <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
+
+  <!-- Mulai ambil data ujian dari server SEKARANG (paralel dengan pemuatan Tailwind/FontAwesome di bawah).
+       Hasilnya dipakai ulang oleh tarikDatabaseDariCloud() sehingga tidak ada permintaan ganda. -->
+  <script>
+    (function () {
+      try {
+        var url = "";
+        try {
+          var q = new URLSearchParams(window.location.search);
+          var g = q.get("gas") || q.get("server");
+          if (g && g.indexOf("http") === 0) url = g.trim();
+        } catch (e1) {}
+        if (!url) url = localStorage.getItem("cbt_google_script_url") || "";
+        if (!url && window.CBT_SCHOOL_CONFIG && window.CBT_SCHOOL_CONFIG.googleScriptUrl) {
+          url = String(window.CBT_SCHOOL_CONFIG.googleScriptUrl).trim();
+        }
+        if (!url) return;
+        var t0 = Date.now();
+        var sep = url.indexOf("?") >= 0 ? "&" : "?";
+        var pro = fetch(url + sep + "action=get_public_db&_t=" + t0, { cache: "no-store" }).then(function (r) { return r.json(); });
+        pro.catch(function () {});
+        window.__cbtPrefetch = { url: url, t: t0, promise: pro };
+      } catch (e2) {}
+    })();
+  </script>
+
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 
@@ -601,6 +631,9 @@
     // Salinan database untuk murid disimpan di kunci TERPISAH dari "cbt_master_sekolah" (milik admin/guru).
     // Data dari get_public_db sudah dipangkas server (soal & token ujian DITUTUP dikosongkan), sehingga
     // tidak boleh menimpa data kerja admin pada browser/alamat yang sama.
+    // Status muat pertama dari cloud: "lokal" (tanpa server) | "memuat" | "segar" | "gagal"
+    let statusMuatCloud = "lokal";
+    let dataSegarDariServer = false; // true setelah data dari server berhasil diterima pada pemuatan halaman ini
     const KUNCI_DB_MURID = "cbt_public_db_murid";
     const KUNCI_JADWAL_MURID = "cbt_jadwal_gambar_murid";
     function ambilDataDbMurid() {
@@ -734,8 +767,9 @@
       mulaiJamDigital();
       ambilUrlServerCloud();
       ambilDeviceIdLokal();
+      statusMuatCloud = ambilUrlServerCloud() ? "memuat" : "lokal";
       muatDatabaseSekolah();
-      tarikDatabaseDariCloud(false);
+      muatAwalDariCloud();
 
       const checkSetuju = document.getElementById("setujuAturan");
       const btnMulai = document.getElementById("btnMulaiUjian");
@@ -869,12 +903,23 @@
       if (!scriptUrl || sedangTarikCloud) return false;
       sedangTarikCloud = true;
       try {
-        const separator = scriptUrl.includes("?") ? "&" : "?";
-        const resp = await fetch(`${scriptUrl}${separator}action=get_public_db&_t=${Date.now()}`, {
-          cache: "no-store"
-        });
-        const data = await resp.json();
+        // Pakai hasil pengambilan dini dari <head> bila ada dan masih baru (satu kali saja), agar tidak ada permintaan ganda
+        let data = null;
+        const pre = window.__cbtPrefetch;
+        window.__cbtPrefetch = null;
+        if (pre && pre.url === scriptUrl && (Date.now() - pre.t) < 45000) {
+          try { data = await pre.promise; } catch (ePre) { data = null; }
+        }
+        if (data === null) {
+          const separator = scriptUrl.includes("?") ? "&" : "?";
+          const resp = await fetch(`${scriptUrl}${separator}action=get_public_db&_t=${Date.now()}`, {
+            cache: "no-store"
+          });
+          data = await resp.json();
+        }
         if (data && data.status === "success" && data.db) {
+          dataSegarDariServer = true;
+          statusMuatCloud = "segar";
           data.db.googleScriptUrl = scriptUrl;
           localStorage.setItem("cbt_google_script_url", scriptUrl);
           localStorage.setItem(KUNCI_DB_MURID, JSON.stringify(data.db));
@@ -893,6 +938,32 @@
         sedangTarikCloud = false;
       }
       return false;
+    }
+
+    // Pemuatan pertama: coba ulang dengan jeda yang makin panjang (maks. 4 kali) bila server belum menjawab.
+    // Polling 15 detik tetap berjalan terpisah dan dijaga oleh sedangTarikCloud agar tidak ada permintaan bersamaan.
+    let sedangMuatAwal = false;
+    async function muatAwalDariCloud() {
+      if (sedangMuatAwal) return;
+      if (!ambilUrlServerCloud()) { statusMuatCloud = "lokal"; return; }
+      sedangMuatAwal = true;
+      statusMuatCloud = "memuat";
+      filterMapelMurid();
+      const jeda = [3000, 6000, 12000, 20000];
+      try {
+        for (let i = 0; ; i++) {
+          const ok = await tarikDatabaseDariCloud(false);
+          if (ok || dataSegarDariServer) break;
+          if (i >= jeda.length) {
+            statusMuatCloud = "gagal";
+            filterMapelMurid();
+            break;
+          }
+          await new Promise(r => setTimeout(r, jeda[i] + Math.random() * 1000));
+        }
+      } finally {
+        sedangMuatAwal = false;
+      }
     }
 
     async function refreshPortalMurid(tampilkanToast = false) {
@@ -970,6 +1041,9 @@
         if (dbSekolah && dbSekolah.statusSesi) {
           sinkronkanStatusSesiLokalDariCloud(dbSekolah);
         }
+      } else if (ambilUrlServerCloud()) {
+        // Mode cloud tanpa data tersimpan: tunggu data dari server (jangan tampilkan ujian contoh bawaan)
+        if (!Array.isArray(dbSekolah.daftarUjian)) dbSekolah.daftarUjian = [];
       } else {
         const paketLama = localStorage.getItem("cbt_paket_soal_aktif");
         if (paketLama) {
@@ -1153,12 +1227,36 @@
 
     function filterMapelMurid() {
       const kelas = document.getElementById("pilihKelasMurid").value;
-      localStorage.setItem("cbt_murid_kelas_terpilih", kelas);
+      // Jangan menyimpan pilihan kelas sementara (placeholder) selagi data belum dimuat
+      if ((dbSekolah.daftarSiswa || []).length > 0 || (dbSekolah.daftarUjian || []).length > 0) {
+        localStorage.setItem("cbt_murid_kelas_terpilih", kelas);
+      }
 
       const wadah = document.getElementById("wadahKartuMapel");
       wadah.innerHTML = "";
 
       const list = (dbSekolah.daftarUjian || []).filter(u => apakahKelasCocok(kelas, u.kelas));
+
+      const adaCloud = !!ambilUrlServerCloud();
+      const menungguServer = adaCloud && !dataSegarDariServer && statusMuatCloud !== "gagal";
+
+      if (list.length === 0 && adaCloud && !dataSegarDariServer) {
+        wadah.innerHTML = statusMuatCloud === "gagal" ? `
+          <div class="bg-white rounded-2xl p-8 text-center border border-amber-200">
+            <i class="fa-solid fa-wifi text-3xl mb-2 block text-amber-400"></i>
+            <p class="text-xs font-semibold text-slate-700">Belum bisa terhubung ke server</p>
+            <p class="text-[11px] text-slate-400 mt-0.5 mb-3">Periksa sinyal internet Anda, lalu coba lagi.</p>
+            <button onclick="muatAwalDariCloud()" class="bg-blue-700 hover:bg-blue-800 text-white px-4 py-2 rounded-xl font-bold text-xs cursor-pointer">Coba Lagi</button>
+          </div>
+        ` : `
+          <div class="bg-white rounded-2xl p-8 text-center border border-slate-200">
+            <i class="fa-solid fa-spinner fa-spin text-2xl mb-2 block text-blue-600"></i>
+            <p class="text-xs font-semibold text-slate-700">Memuat data ujian dari server...</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">Mohon tunggu sebentar. Pembukaan pertama bisa lebih lama.</p>
+          </div>
+        `;
+        return;
+      }
 
       if (list.length === 0) {
         wadah.innerHTML = `
@@ -1169,6 +1267,13 @@
           </div>
         `;
         return;
+      }
+
+      if (adaCloud && !dataSegarDariServer && statusMuatCloud === "gagal") {
+        const catatan = document.createElement("div");
+        catatan.className = "p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] flex items-center gap-2";
+        catatan.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-amber-600 shrink-0"></i><span>Status terbaru dari server belum bisa dipastikan. Tekan <b>Muat Ulang</b> bila pengawas sudah membuka ujian.</span>';
+        wadah.appendChild(catatan);
       }
 
       list.forEach(ujian => {
@@ -1202,10 +1307,10 @@
 
           <div class="pt-1">
             ${isBuka ? `
-              <button onclick="bukaModalMasukUjian('${ujian.id}')" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-3 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
+              ${menungguServer ? `<button disabled class="w-full bg-slate-200 text-slate-500 py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-wait"><i class="fa-solid fa-spinner fa-spin"></i><span>Memeriksa status ujian...</span></button>` : `<button onclick="bukaModalMasukUjian('${ujian.id}')" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-3 rounded-xl font-bold text-xs shadow-md transition flex items-center justify-center gap-2 cursor-pointer">
                 <i class="fa-solid fa-arrow-right-to-bracket"></i>
                 <span>Masuk Ujian Sekarang</span>
-              </button>
+              </button>`}
             ` : `
               <div class="space-y-2">
                 <div class="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[11px] flex items-center gap-2">

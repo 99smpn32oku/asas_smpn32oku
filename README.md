@@ -96,7 +96,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 3. Isi data (soal, jadwal, daftar siswa), lalu tekan **Sinkron Cloud**.
 
 ### Memperbarui aplikasi setelah deploy
-`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v17`; naikkan menjadi `v18`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
+`sw.js` memakai strategi **cache-first** untuk `index.html`, `config.js`, dan `manifest.json`. Jika Anda mengubah `index.html` / `config.js` / `manifest.json`, **naikkan nomor `CACHE_NAME`** di `sw.js` (saat ini `cbt-smp-v18`; naikkan menjadi `v19`, dst.) agar HP murid mengambil versi terbaru. Halaman `admin.html` dan `guru.html` sengaja tidak di-cache oleh Service Worker.
 
 ---
 
@@ -135,6 +135,7 @@ Pilih salah satu (urutan prioritas pembacaan URL di aplikasi: `?gas=` / data ter
 
 ### 2. Bagi Siswa (Android & iPhone) — [index.html](index.html)
 - **Lobby Siswa:** murid memilih kelas (mis. *Kelas VII A*).
+  - **Pemuatan data pertama (mode cloud):** pengambilan data ujian dimulai sejak awal halaman dibuka (paralel dengan pemuatan Tailwind/FontAwesome) dan hasilnya dipakai ulang oleh pemuat utama, sehingga tidak ada permintaan ganda ke server. Selama data belum tiba, layar menampilkan *"Memuat data ujian dari server..."*, bukan "Belum ada ujian". Data contoh bawaan **tidak lagi ditampilkan** pada mode cloud. Jika data tersimpan di HP sudah ada, tombol *Masuk Ujian* menampilkan *"Memeriksa status ujian..."* sampai status terbaru dari server diterima (agar murid tidak masuk ke ujian yang sebenarnya sudah ditutup). Bila server belum menjawab, aplikasi mencoba ulang dengan jeda 3, 6, 12, dan 20 detik (maks. 4 kali); jika tetap gagal, muncul tombol **Coba Lagi**, dan murid yang punya data tersimpan boleh melanjutkan dengan peringatan bahwa status terbaru belum bisa dipastikan. Polling 15 detik tetap berjalan di latar belakang. Kecepatan data tiba tetap bergantung pada Apps Script (permintaan pertama setelah lama tidak dipakai bisa beberapa detik).
 - **Tab Jadwal Resmi:** foto jadwal ujian dengan fitur perbesar (zoom).
 - **Verifikasi Nomor Peserta & Anti-Salah Orang:**
   - Murid mengetik Nomor Peserta → Nama Lengkap otomatis terdeteksi dan terkunci (*read-only*).
