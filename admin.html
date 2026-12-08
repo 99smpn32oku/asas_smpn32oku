@@ -1215,27 +1215,66 @@
       }
     }
 
-    function tampilkanPanelAuthYangSesuai() {
+    async function tampilkanPanelAuthYangSesuai() {
       const authLocal = localStorage.getItem(ADMIN_AUTH_KEY);
       const panelSetup = document.getElementById("panelSetupSandiAdmin");
       const panelLogin = document.getElementById("panelLoginAdmin");
       const errLogin = document.getElementById("errorLoginAdmin");
       const btnLogin = document.getElementById("btnLoginAdmin");
 
-      if (authLocal) {
+      const tampilkanLogin = (pesanInfo) => {
         panelSetup.classList.add("hidden");
         panelLogin.classList.remove("hidden");
+        if (errLogin) {
+          if (pesanInfo) {
+            errLogin.innerHTML = `<i class="fa-solid fa-info-circle text-blue-600"></i> ${pesanInfo}`;
+            errLogin.className = "text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-xl p-2.5 leading-relaxed";
+            errLogin.classList.remove("hidden");
+          } else {
+            errLogin.classList.add("hidden");
+            errLogin.className = "hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 leading-relaxed";
+          }
+        }
         const sisaLock = cekLockoutLokal();
         if (sisaLock > 0) {
           mulaiCountdownLockout(errLogin, btnLogin, sisaLock);
         }
-      } else {
+      };
+
+      const tampilkanSetup = () => {
         panelLogin.classList.add("hidden");
         panelSetup.classList.remove("hidden");
         const gasUrl = ambilGasUrlTerbaru();
         const inpGas = document.getElementById("setupAdminGasUrl");
         if (inpGas && gasUrl) inpGas.value = gasUrl;
+      };
+
+      // Perangkat yang sudah pernah login: langsung panel login
+      if (authLocal) {
+        tampilkanLogin();
+        return;
       }
+
+      // Perangkat baru / multi-admin: cek apakah sandi sudah ada di server
+      const gasUrl = ambilGasUrlTerbaru();
+      if (gasUrl) {
+        try {
+          const res = await panggilServerAuthGas(gasUrl, { action: "admin_auth_status" });
+          if (res && res.status === "success" && res.configured) {
+            const inpLoginGas = document.getElementById("loginAdminGasUrl");
+            if (inpLoginGas) inpLoginGas.value = gasUrl;
+            const boxGas = document.getElementById("boxGasUrlLogin");
+            if (boxGas) boxGas.classList.remove("hidden");
+            tampilkanLogin("Sandi Admin sudah diatur di server. Masukkan sandi yang sama untuk mengakses dari perangkat ini (multi-admin).");
+            return;
+          }
+        } catch (e) {
+          console.warn("Cek status auth server gagal (offline / URL belum valid):", e);
+        }
+      }
+
+      // Belum ada sandi lokal maupun server → setup pertama kali
+      tampilkanSetup();
     }
 
     async function prosesSetupSandiAdmin() {
@@ -1261,6 +1300,28 @@
       btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Mengenkripsi Sandi...';
 
       try {
+        // Jika URL server diisi, cek dulu apakah sandi sudah pernah diatur (multi-admin / perangkat lain)
+        if (gasUrl) {
+          localStorage.setItem("cbt_google_script_url", gasUrl);
+          try {
+            const statusRes = await panggilServerAuthGas(gasUrl, { action: "admin_auth_status" });
+            if (statusRes && statusRes.status === "success" && statusRes.configured) {
+              // Jangan buat sandi lokal baru yang berbeda — arahkan ke login dengan sandi yang sudah ada
+              errEl.innerHTML = 'Sandi Admin sudah diatur di server. Gunakan <b>panel login</b> dengan sandi yang sama (multi-admin).';
+              errEl.classList.remove("hidden");
+              const inpLoginGas = document.getElementById("loginAdminGasUrl");
+              if (inpLoginGas) inpLoginGas.value = gasUrl;
+              const boxGas = document.getElementById("boxGasUrlLogin");
+              if (boxGas) boxGas.classList.remove("hidden");
+              document.getElementById("panelSetupSandiAdmin").classList.add("hidden");
+              document.getElementById("panelLoginAdmin").classList.remove("hidden");
+              return;
+            }
+          } catch (e) {
+            console.warn("Cek status server sebelum setup dilewati:", e);
+          }
+        }
+
         const salt = generateSaltHex(16);
         const iterations = 100000;
         const hash = await hashPasswordPBKDF2(p1, salt, iterations);
@@ -1274,9 +1335,21 @@
         }));
 
         if (gasUrl) {
-          localStorage.setItem("cbt_google_script_url", gasUrl);
           try {
             const res = await panggilServerAuthGas(gasUrl, { action: "admin_setup_password", password: p1 });
+            if (res && res.status === "error") {
+              // Server menolak (sudah configured) — hapus hash lokal yang baru dibuat agar tidak konflik
+              localStorage.removeItem(ADMIN_AUTH_KEY);
+              errEl.innerHTML = (res.message || "Sandi server sudah diatur.") + " Silakan login dengan sandi yang sudah ada.";
+              errEl.classList.remove("hidden");
+              const inpLoginGas = document.getElementById("loginAdminGasUrl");
+              if (inpLoginGas) inpLoginGas.value = gasUrl;
+              const boxGas = document.getElementById("boxGasUrlLogin");
+              if (boxGas) boxGas.classList.remove("hidden");
+              document.getElementById("panelSetupSandiAdmin").classList.add("hidden");
+              document.getElementById("panelLoginAdmin").classList.remove("hidden");
+              return;
+            }
             if (res && res.sessionToken) {
               sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
             }
@@ -1304,6 +1377,8 @@
       const errEl = document.getElementById("errorLoginAdmin");
       const btn = document.getElementById("btnLoginAdmin");
       errEl.classList.add("hidden");
+      // Pastikan gaya error kembali merah (bukan info biru dari multi-admin)
+      errEl.className = "hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 leading-relaxed";
 
       const sisaLock = cekLockoutLokal();
       if (sisaLock > 0) {
