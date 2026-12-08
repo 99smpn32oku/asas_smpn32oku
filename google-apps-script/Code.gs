@@ -161,8 +161,9 @@ function catatStatusSesiCloud_(props, ujianId, mapelName, noPeserta, isDisqualif
         updatedAt: Date.now()
       };
     }
-    if (hwId && hwId !== "fp_unknown" && !cloudDb.activeDevices[resolvedId][hwId]) {
-      cloudDb.activeDevices[resolvedId][hwId] = {
+    var kIkatSubmit = kunciIkatanPerangkat_(hwId, devId);
+    if (hwId && hwId !== "fp_unknown" && !cloudDb.activeDevices[resolvedId][kIkatSubmit]) {
+      cloudDb.activeDevices[resolvedId][kIkatSubmit] = {
         noPeserta: noNorm,
         nama: namaP,
         deviceId: devId,
@@ -174,6 +175,59 @@ function catatStatusSesiCloud_(props, ujianId, mapelName, noPeserta, isDisqualif
   cloudDb.cloudUpdatedAt = new Date().toISOString();
   simpanCloudDatabase_(props, cloudDb);
   return true;
+}
+
+// ===== IKATAN PERANGKAT (hwId = sidik jari perangkat, deviceId = ID acak per-browser) =====
+// hwId dapat SAMA pada HP bermodel sama, jadi ikatan disimpan per pasangan (hwId, deviceId):
+//   kunci = hwId + "~" + deviceId. Entri lama (kunci = hwId saja) tetap dibaca.
+function kunciIkatanPerangkat_(hwId, deviceId) {
+  var d = String(deviceId || "").replace(/[^A-Za-z0-9_\-]/g, "");
+  return d ? (hwId + "~" + d) : hwId;
+}
+
+function bagianHwDariKunci_(kunci) {
+  return String(kunci).split("~")[0];
+}
+
+function hapusIkatanPerangkat_(devMap, hwId, deviceId) {
+  if (!devMap || !hwId) return;
+  Object.keys(devMap).forEach(function(k) {
+    if (bagianHwDariKunci_(k) !== hwId) return;
+    var ent = devMap[k] || {};
+    // Jangan hapus ikatan HP lain yang kebetulan punya hwId sama (model sama)
+    if (deviceId && ent.deviceId && ent.deviceId !== deviceId) return;
+    delete devMap[k];
+  });
+}
+
+// Hasil: { status: "ok" | "locked" | "ambiguous", ent: entri yang bertabrakan }
+//  locked    : browser/HP yang SAMA PERSIS (deviceId sama) sudah terikat ke peserta lain.
+//  ambiguous : hwId sama dengan HP yang terikat peserta lain, tetapi browser berbeda
+//              (HP kembar bermodel sama ATAU data browser dibersihkan / mode samaran).
+function nilaiIkatanPerangkat_(devMap, hwId, deviceId, noNorm) {
+  var hasil = { status: "ok", ent: null };
+  if (!devMap || !hwId || hwId === "fp_unknown") return hasil;
+
+  var sameHw = [];
+  Object.keys(devMap).forEach(function(k) {
+    if (bagianHwDariKunci_(k) === hwId && devMap[k]) sameHw.push(devMap[k]);
+  });
+  if (!sameHw.length) return hasil;
+
+  // 1. Browser yang sama persis
+  for (var i = 0; i < sameHw.length; i++) {
+    var e1 = sameHw[i];
+    if (deviceId && e1.deviceId && e1.deviceId === deviceId) {
+      if (normalisasiNoPeserta_(e1.noPeserta) === noNorm) return { status: "ok", ent: e1 };
+      return { status: "locked", ent: e1 };
+    }
+  }
+  // 2. Nomor ini sendiri sudah terikat pada hardware yang sama (mis. data browser dibersihkan) -> izinkan
+  for (var j = 0; j < sameHw.length; j++) {
+    if (normalisasiNoPeserta_(sameHw[j].noPeserta) === noNorm) return { status: "ok", ent: sameHw[j] };
+  }
+  // 3. Hardware sama, peserta lain, browser berbeda
+  return { status: "ambiguous", ent: sameHw[0] };
 }
 
 function cekDanKlaimSesiServer_(params, klaimSekarang) {
@@ -207,15 +261,22 @@ function cekDanKlaimSesiServer_(params, klaimSekarang) {
     }
   }
 
-  // 1. Cek apakah Perangkat Fisik (hwId) ini sudah terikat dengan peserta lain (anti-ganti browser / Incognito / pasca-Alihkan)
+  // 1. Cek apakah Perangkat Fisik ini sudah terikat dengan peserta lain (anti-ganti browser / Incognito / pasca-Alihkan)
+  //    Kebijakan HP kembar (diatur admin): "pengawas" (default, minta verifikasi pengawas) atau "izinkan".
   if (!isOverride && resolvedId && hwId && hwId !== "fp_unknown" && cloudDb.activeDevices && cloudDb.activeDevices[resolvedId]) {
-    var existingDev = cloudDb.activeDevices[resolvedId][hwId];
-    if (existingDev && normalisasiNoPeserta_(existingDev.noPeserta) !== noNorm) {
+    var nilaiDev = nilaiIkatanPerangkat_(cloudDb.activeDevices[resolvedId], hwId, deviceId, noNorm);
+    var kebijakanKembar = String(cloudDb.kebijakanPerangkatKembar || "pengawas");
+    if (nilaiDev.status === "locked" || (nilaiDev.status === "ambiguous" && kebijakanKembar !== "izinkan")) {
+      var entLock = nilaiDev.ent || {};
+      var ambigu = (nilaiDev.status === "ambiguous");
       return {
         status: "device_locked",
-        lockedNo: existingDev.noPeserta,
-        lockedNama: existingDev.nama || "Peserta Lain",
-        message: "Perangkat ini sudah terikat dengan peserta lain: " + (existingDev.nama || "") + " (" + existingDev.noPeserta + ")."
+        ambiguous: ambigu,
+        lockedNo: entLock.noPeserta,
+        lockedNama: entLock.nama || "Peserta Lain",
+        message: ambigu
+          ? "Perangkat ini mirip dengan perangkat milik " + (entLock.nama || "") + " (" + entLock.noPeserta + "). Jika ini HP yang berbeda, minta Pengawas memverifikasi."
+          : "Perangkat ini sudah terikat dengan peserta lain: " + (entLock.nama || "") + " (" + entLock.noPeserta + ")."
       };
     }
   }
@@ -285,11 +346,20 @@ function cekDanKlaimSesiServer_(params, klaimSekarang) {
     if (existingSession && !isOverride) {
       var sameBrowser = (deviceId && existingSession.deviceId === deviceId);
       var sameHardware = (hwId && hwId !== "fp_unknown" && existingSession.hwId === hwId);
-      if (!sameBrowser && !sameHardware) {
+      // HP bermodel sama (hwId sama, browser berbeda) tidak otomatis dianggap perangkat yang sama:
+      // tanpa pengecekan ini, murid dengan HP kembar dapat memakai nomor teman yang sedang aktif.
+      // Mengikuti saklar "Toleransi HP Bermodel Sama" di admin: "izinkan" = lolos, selain itu = ditolak.
+      var toleransiKembarSesi = (String(cloudDb.kebijakanPerangkatKembar || "pengawas") === "izinkan");
+      var boleh = sameBrowser || (sameHardware && toleransiKembarSesi);
+      if (!boleh) {
+        var mirip = (sameHardware && !sameBrowser);
         return {
           status: "blocked",
           reason: "session_in_use",
-          message: "Nomor Peserta " + noNorm + " sudah terikat dan sedang aktif digunakan di perangkat lain! Jika ganti HP karena rusak, minta Pengawas membuka kunci."
+          ambiguous: mirip,
+          message: mirip
+            ? "Nomor Peserta " + noNorm + " sedang aktif di perangkat yang bermodel sama dengan HP ini (atau data browser dibersihkan). Jika ini HP Anda sendiri, minta Pengawas/Admin membuka kunci peserta."
+            : "Nomor Peserta " + noNorm + " sudah terikat dan sedang aktif digunakan di perangkat lain! Jika ganti HP karena rusak, minta Pengawas membuka kunci."
         };
       }
     }
@@ -303,7 +373,7 @@ function cekDanKlaimSesiServer_(params, klaimSekarang) {
         updatedAt: Date.now()
       };
       if (!isOverride && hwId && hwId !== "fp_unknown") {
-        cloudDb.activeDevices[resolvedId][hwId] = {
+        cloudDb.activeDevices[resolvedId][kunciIkatanPerangkat_(hwId, deviceId)] = {
           noPeserta: noNorm,
           nama: namaPeserta,
           deviceId: deviceId,
@@ -319,6 +389,29 @@ function cekDanKlaimSesiServer_(params, klaimSekarang) {
     status: "allowed",
     message: "Peserta diizinkan masuk."
   };
+}
+
+// Disalin dari index.html (ekstrakTingkatKelas / apakahKelasCocok) agar pencocokan peserta-ujian sama di server.
+function ekstrakTingkatKelas_(strKelas) {
+  if (!strKelas) return "";
+  var s = String(strKelas).toUpperCase();
+  if (s.indexOf("VIII") !== -1 || /\b8\b/.test(s) || s.indexOf("KELAS 8") !== -1 || s.indexOf("TINGKAT 8") !== -1 || s.indexOf("8") === 0) return "VIII";
+  if (s.indexOf("VII") !== -1 || /\b7\b/.test(s) || s.indexOf("KELAS 7") !== -1 || s.indexOf("TINGKAT 7") !== -1 || s.indexOf("7") === 0) return "VII";
+  if (s.indexOf("IX") !== -1 || /\b9\b/.test(s) || s.indexOf("KELAS 9") !== -1 || s.indexOf("TINGKAT 9") !== -1 || s.indexOf("9") === 0) return "IX";
+  if (s.indexOf("XII") !== -1 || s.indexOf("12") === 0) return "XII";
+  if (s.indexOf("XI") !== -1 || s.indexOf("11") === 0) return "XI";
+  if (s.indexOf("X") !== -1 || s.indexOf("10") === 0) return "X";
+  return s.trim();
+}
+
+function apakahKelasCocok_(kelasSiswa, kelasUjian) {
+  if (!kelasSiswa || !kelasUjian) return true;
+  var sis = String(kelasSiswa).trim().toUpperCase();
+  var uj = String(kelasUjian).trim().toUpperCase();
+  if (sis === uj) return true;
+  var tSis = ekstrakTingkatKelas_(sis);
+  var tUj = ekstrakTingkatKelas_(uj);
+  return Boolean(tSis && tUj && tSis === tUj);
 }
 
 function handleAdminAuthAction_(data) {
@@ -603,6 +696,119 @@ function handleAdminAuthAction_(data) {
     }
   }
 
+  if (data.action === "admin_get_peserta_ujian") {
+    if (!validasiAdminAkses_(props, data)) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "unauthorized",
+        message: "Sesi admin tidak valid atau kedaluwarsa. Silakan login ulang."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    try {
+      var uidP = String(data.ujianId || "").trim();
+      var dbP = bacaCloudDatabase_(props) || {};
+      var ujianP = null;
+      (dbP.daftarUjian || []).forEach(function(u) {
+        if (String(u.id || "").trim() === uidP) ujianP = u;
+      });
+      if (!ujianP) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: "error",
+          message: "Ujian tidak ditemukan di database Cloud. Lakukan Sinkron Cloud terlebih dahulu."
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+
+      var sekarangP = Date.now();
+      var durasiMsP = (Number(ujianP.durasi) || 0) * 60000;
+      var RANK = { belum: 0, aktif: 1, selesai: 2, diskualifikasi: 3 };
+      var petaP = {};
+
+      // Daftar peserta yang seharusnya mengikuti ujian ini (jenjang kelas cocok)
+      (dbP.daftarSiswa || []).forEach(function(sw) {
+        var noSw = normalisasiNoPeserta_(sw.noPeserta);
+        if (!noSw || !apakahKelasCocok_(sw.kelas, ujianP.kelas)) return;
+        petaP[noSw] = { noPeserta: noSw, nama: sw.nama || "", kelas: sw.kelas || "", status: "belum", terdaftar: true, masuk: 0, lewatWaktu: false, perangkat: "" };
+      });
+
+      var ambilBaris = function(no, nama, kelas) {
+        if (!petaP[no]) {
+          petaP[no] = { noPeserta: no, nama: nama || "", kelas: kelas || "", status: "belum", terdaftar: false, masuk: 0, lewatWaktu: false, perangkat: "" };
+        } else {
+          if (!petaP[no].nama && nama) petaP[no].nama = nama;
+          if (!petaP[no].kelas && kelas) petaP[no].kelas = kelas;
+        }
+        return petaP[no];
+      };
+      var naikStatus = function(baris, st) {
+        if (RANK[st] > RANK[baris.status]) baris.status = st;
+      };
+
+      // Sedang aktif (sudah menekan Mulai)
+      var sesiAktifP = (dbP.activeSessions || {})[uidP] || {};
+      Object.keys(sesiAktifP).forEach(function(no) {
+        var nrm = normalisasiNoPeserta_(no);
+        if (!nrm) return;
+        var ent = sesiAktifP[no] || {};
+        var br = ambilBaris(nrm, ent.nama, "");
+        naikStatus(br, "aktif");
+        br.masuk = Number(ent.updatedAt) || 0;
+        br.perangkat = String(ent.deviceId || "").slice(-4);
+        br.lewatWaktu = (durasiMsP > 0 && br.masuk > 0 && sekarangP > br.masuk + durasiMsP);
+      });
+
+      // Status sesi di server (mengumpulkan / diskualifikasi)
+      var statP = (dbP.statusSesi && dbP.statusSesi[uidP]) || {};
+      (statP.submitted || []).forEach(function(n) {
+        var nrm = normalisasiNoPeserta_(n);
+        if (nrm) naikStatus(ambilBaris(nrm, "", ""), "selesai");
+      });
+      (statP.disqualified || []).forEach(function(n) {
+        var nrm = normalisasiNoPeserta_(n);
+        if (nrm) naikStatus(ambilBaris(nrm, "", ""), "diskualifikasi");
+      });
+
+      // Sheet nilai = sumber paling andal untuk "selesai" dan "diskualifikasi"
+      var ssP = SpreadsheetApp.getActiveSpreadsheet();
+      var shP = ssP.getSheetByName(String(ujianP.mapel || "").trim() + " (" + String(ujianP.kelas || "").trim() + ")") || ssP.getSheetByName(String(ujianP.mapel || "").trim());
+      if (shP && shP.getLastRow() > 1) {
+        var kolomP = Math.min(shP.getLastColumn(), 10);
+        var barisSheet = shP.getRange(2, 1, shP.getLastRow() - 1, kolomP).getValues();
+        for (var ir = 0; ir < barisSheet.length; ir++) {
+          var nrmS = normalisasiNoPeserta_(barisSheet[ir][1]);
+          if (!nrmS) continue;
+          var brS = ambilBaris(nrmS, String(barisSheet[ir][2] || ""), String(barisSheet[ir][3] || ""));
+          var ketS = String(barisSheet[ir][9] || "").toUpperCase();
+          naikStatus(brS, ketS.indexOf("DISKUALIFIKASI") !== -1 ? "diskualifikasi" : "selesai");
+        }
+      }
+
+      var daftarP = Object.keys(petaP).map(function(k) {
+        var br = petaP[k];
+        if (br.status !== "aktif") br.lewatWaktu = false;
+        return br;
+      });
+      daftarP.sort(function(x, y) { return x.noPeserta < y.noPeserta ? -1 : (x.noPeserta > y.noPeserta ? 1 : 0); });
+
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "success",
+        sekarang: sekarangP,
+        ujian: {
+          id: uidP,
+          mapel: ujianP.mapel || "",
+          kelas: ujianP.kelas || "",
+          durasi: Number(ujianP.durasi) || 0,
+          statusBuka: ujianP.statusBuka === true
+        },
+        peserta: daftarP
+      })).setMimeType(ContentService.MimeType.JSON);
+    } catch (errP) {
+      return ContentService.createTextOutput(JSON.stringify({
+        status: "error",
+        message: "Gagal membaca daftar peserta ujian: " + errP.toString()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+  }
+
   if (data.action === "admin_alihkan_nilai") {
     if (!validasiAdminAkses_(props, data)) {
       return ContentService.createTextOutput(JSON.stringify({
@@ -812,7 +1018,7 @@ function doPost(e) {
       var noU = normalisasiNoPeserta_(data.no_peserta);
       if (dbUnlock && uidU) {
         if (hwU && dbUnlock.activeDevices && dbUnlock.activeDevices[uidU]) {
-          delete dbUnlock.activeDevices[uidU][hwU];
+          hapusIkatanPerangkat_(dbUnlock.activeDevices[uidU], hwU, String(data.device_id || "").trim());
         }
         if (noU && dbUnlock.activeSessions && dbUnlock.activeSessions[uidU]) {
           delete dbUnlock.activeSessions[uidU][noU];
@@ -1013,7 +1219,7 @@ function doGet(e) {
       var noU = normalisasiNoPeserta_(e.parameter.no_peserta);
       if (dbU && uidU) {
         if (hwU && dbU.activeDevices && dbU.activeDevices[uidU]) {
-          delete dbU.activeDevices[uidU][hwU];
+          hapusIkatanPerangkat_(dbU.activeDevices[uidU], hwU, String(e.parameter.device_id || "").trim());
         }
         if (noU && dbU.activeSessions && dbU.activeSessions[uidU]) {
           delete dbU.activeSessions[uidU][noU];
