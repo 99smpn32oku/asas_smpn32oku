@@ -246,9 +246,17 @@
           </div>
         </div>
 
-        <button onclick="bukaModalFormUjianBaru()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-4 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow">
-          <i class="fa-solid fa-plus-circle"></i> Tambah Mata Pelajaran Baru
-        </button>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button onclick="hapusUjianMassal('filter')" id="btnHapusUjianFilter" title="Hapus mata pelajaran yang sedang ditampilkan (sesuai filter kelas/status)" class="bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 text-xs px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-filter-circle-xmark"></i> Hapus Sesuai Filter
+          </button>
+          <button onclick="hapusUjianMassal('semua')" id="btnHapusSemuaUjian" title="Hapus seluruh mata pelajaran di database admin" class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 text-xs px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-trash-can"></i> Hapus Semua Mapel
+          </button>
+          <button onclick="bukaModalFormUjianBaru()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-4 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow cursor-pointer">
+            <i class="fa-solid fa-plus-circle"></i> Tambah Mata Pelajaran Baru
+          </button>
+        </div>
       </div>
 
       <!-- Tabel Daftar Mata Pelajaran -->
@@ -2354,14 +2362,102 @@
       alert(`Berhasil menduplikasi untuk ${kloningan.mapel} (${kloningan.kelas}) dengan Token: ${tokenBaru}`);
     }
 
+    function bersihkanStatusSesiUjian(idList) {
+      if (!dbSekolah.statusSesi || typeof dbSekolah.statusSesi !== "object") return;
+      (idList || []).forEach(id => {
+        if (id && dbSekolah.statusSesi[id]) delete dbSekolah.statusSesi[id];
+      });
+      if (dbSekolah.activeSessions && typeof dbSekolah.activeSessions === "object") {
+        (idList || []).forEach(id => {
+          if (id && dbSekolah.activeSessions[id]) delete dbSekolah.activeSessions[id];
+        });
+      }
+      if (dbSekolah.activeDevices && typeof dbSekolah.activeDevices === "object") {
+        (idList || []).forEach(id => {
+          if (id && dbSekolah.activeDevices[id]) delete dbSekolah.activeDevices[id];
+        });
+      }
+    }
+
     function hapusUjian(id) {
       const ujian = dbSekolah.daftarUjian.find(u => u.id === id);
       if (ujian && confirm(`Yakin ingin menghapus mata pelajaran "${ujian.mapel} (${ujian.kelas})"?`)) {
         dbSekolah.daftarUjian = dbSekolah.daftarUjian.filter(u => u.id !== id);
+        bersihkanStatusSesiUjian([id]);
         simpanDatabaseKeStorage();
         renderDaftarUjian();
         populateDropdownKelas();
       }
+    }
+
+    /**
+     * Hapus massal mata pelajaran.
+     * mode "semua"  → seluruh daftarUjian
+     * mode "filter" → hanya yang sedang tampil (filter kelas + status)
+     */
+    function hapusUjianMassal(mode) {
+      const semua = dbSekolah.daftarUjian || [];
+      if (semua.length === 0) {
+        alert("Tidak ada mata pelajaran yang bisa dihapus.");
+        return;
+      }
+
+      const filterKelas = document.getElementById("filterKelas")?.value || "SEMUA";
+      const filterStatus = document.getElementById("filterStatus")?.value || "SEMUA";
+
+      let target = semua.slice();
+      if (mode === "filter") {
+        if (filterKelas !== "SEMUA") target = target.filter(u => u.kelas === filterKelas);
+        if (filterStatus === "BUKA") target = target.filter(u => u.statusBuka === true);
+        else if (filterStatus === "TUTUP") target = target.filter(u => u.statusBuka === false);
+      }
+
+      if (target.length === 0) {
+        alert("Tidak ada mata pelajaran yang cocok dengan filter saat ini.");
+        return;
+      }
+
+      const ringkasKelas = {};
+      target.forEach(u => {
+        const k = u.kelas || "-";
+        ringkasKelas[k] = (ringkasKelas[k] || 0) + 1;
+      });
+      const detailKelas = Object.keys(ringkasKelas).sort().map(k => `• Kelas ${k}: ${ringkasKelas[k]} mapel`).join("\n");
+
+      const judul = mode === "semua"
+        ? `HAPUS SEMUA MATA PELAJARAN (${target.length} item)`
+        : `HAPUS SESUAI FILTER (${target.length} item)`;
+
+      const filterInfo = mode === "filter"
+        ? `\nFilter aktif: Kelas = ${filterKelas}, Status = ${filterStatus}\n`
+        : "\n";
+
+      if (!confirm(
+        `${judul}\n${filterInfo}\n${detailKelas}\n\n` +
+        `Tindakan ini menghapus paket soal & pengaturan mapel terkait.\n` +
+        `Setelah dihapus, klik "Sinkron Cloud" agar perubahan berlaku di semua perangkat.\n\n` +
+        `Lanjutkan?`
+      )) return;
+
+      // Konfirmasi kedua: ketik kata kunci
+      const kataKunci = mode === "semua" ? "HAPUS SEMUA" : "HAPUS FILTER";
+      const ketikan = prompt(
+        `Konfirmasi terakhir.\nKetik persis: ${kataKunci}\n\n(untuk mencegah penghapusan tidak sengaja)`
+      );
+      if (ketikan !== kataKunci) {
+        alert("Penghapusan dibatalkan. Kata kunci tidak cocok.");
+        return;
+      }
+
+      const idHapus = new Set(target.map(u => u.id));
+      dbSekolah.daftarUjian = semua.filter(u => !idHapus.has(u.id));
+      bersihkanStatusSesiUjian(Array.from(idHapus));
+      simpanDatabaseKeStorage();
+      renderDaftarUjian();
+      populateDropdownKelas();
+      updateStatistik();
+
+      alert(`Berhasil menghapus ${target.length} mata pelajaran.\n\nJangan lupa Sinkron ke Cloud agar data di server & perangkat lain ikut terbarui.`);
     }
 
     // Filter Dropdown
