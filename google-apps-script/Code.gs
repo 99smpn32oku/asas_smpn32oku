@@ -17,16 +17,52 @@ function hashSha256Hex_(text) {
 function buatSessionTokenAdmin_(props) {
   var token = Utilities.getUuid();
   var expiresAt = Date.now() + 6 * 60 * 60 * 1000;
+  // Multi-admin: simpan daftar sesi aktif (maks 10) agar beberapa perangkat bisa login bersamaan
+  var list = [];
+  try {
+    var listRaw = props.getProperty("CBT_ADMIN_SESSIONS_JSON");
+    list = listRaw ? JSON.parse(listRaw) : [];
+    if (!Array.isArray(list)) list = [];
+  } catch (e) {
+    list = [];
+  }
+  list = list.filter(function(s) {
+    return s && s.token && s.expiresAt && Date.now() < s.expiresAt;
+  });
+  list.push({ token: token, expiresAt: expiresAt });
+  if (list.length > 10) list = list.slice(list.length - 10);
+  props.setProperty("CBT_ADMIN_SESSIONS_JSON", JSON.stringify(list));
+  // Kompatibilitas ke belakang: tetap tulis token tunggal (sesi terbaru)
   props.setProperty("CBT_ADMIN_SESSION_JSON", JSON.stringify({ token: token, expiresAt: expiresAt }));
   return token;
 }
 
 function validasiAdminAkses_(props, data) {
-  var sessRaw = props.getProperty("CBT_ADMIN_SESSION_JSON");
-  if (sessRaw && data.sessionToken) {
-    var sess = JSON.parse(sessRaw);
-    if (sess && sess.token && sess.token === String(data.sessionToken) && Date.now() < sess.expiresAt) {
-      return true;
+  if (data.sessionToken) {
+    // Multi-admin: cek daftar sesi
+    try {
+      var listRaw = props.getProperty("CBT_ADMIN_SESSIONS_JSON");
+      if (listRaw) {
+        var list = JSON.parse(listRaw);
+        if (Array.isArray(list)) {
+          for (var i = 0; i < list.length; i++) {
+            var s = list[i];
+            if (s && s.token && s.token === String(data.sessionToken) && Date.now() < s.expiresAt) {
+              return true;
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    // Fallback: sesi tunggal lama
+    var sessRaw = props.getProperty("CBT_ADMIN_SESSION_JSON");
+    if (sessRaw) {
+      try {
+        var sess = JSON.parse(sessRaw);
+        if (sess && sess.token && sess.token === String(data.sessionToken) && Date.now() < sess.expiresAt) {
+          return true;
+        }
+      } catch (e2) {}
     }
   }
   var authRaw = props.getProperty("CBT_ADMIN_AUTH_JSON");
