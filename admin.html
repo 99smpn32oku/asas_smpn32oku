@@ -1195,6 +1195,12 @@
       if (!adminSudahInisialisasi) {
         adminSudahInisialisasi = true;
         muatDatabaseDariStorage();
+        // Jika data lokal masih kosong (perangkat baru / cache bersih) tapi sesi cloud aktif → tarik otomatis
+        const lokalKosong = (dbSekolah.daftarUjian || []).length === 0 && (dbSekolah.daftarSiswa || []).length === 0;
+        const bisaCloud = ambilGasUrlTerbaru() && (sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || adminPassMem);
+        if (lokalKosong && bisaCloud) {
+          autoTarikCloudSetelahLogin();
+        }
       }
     }
 
@@ -1444,7 +1450,20 @@
           const candidateHash = await hashPasswordPBKDF2(pass, auth.salt, auth.iterations || 100000);
           if (safeEqual(candidateHash, auth.hash)) {
             localStorage.removeItem(ADMIN_LOCKOUT_KEY);
+            adminPassMem = pass;
+            // Coba dapatkan session token server (jika online) agar tarik/push cloud bisa jalan
+            if (gasUrl && !sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY)) {
+              try {
+                const resSess = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass });
+                if (resSess && resSess.status === "success" && resSess.sessionToken) {
+                  sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, resSess.sessionToken);
+                }
+              } catch (e) {
+                console.warn("Login lokal: sesi server tidak tersedia (offline):", e);
+              }
+            }
             bukaDashboardAdmin();
+            autoTarikCloudSetelahLogin();
             return;
           } else {
             const st = catatGagalLoginLokal();
@@ -1474,6 +1493,8 @@
             }));
           }
           bukaDashboardAdmin();
+          // Multi-admin / perangkat baru: langsung tarik data cloud agar panel tidak kosong
+          autoTarikCloudSetelahLogin();
         }
       } finally {
         btn.disabled = false;
@@ -1780,23 +1801,25 @@
       }
     }
 
-    async function tarikDatabaseDariCloudAdmin() {
-      const gasUrl = dbSekolah.googleScriptUrl || ambilGasUrlTerbaru();
+    async function tarikDatabaseDariCloudAdmin(silent = false) {
+      const gasUrl = (dbSekolah && dbSekolah.googleScriptUrl) || ambilGasUrlTerbaru();
       const statusBox = document.getElementById("statusSinkronCloud");
+      const teksHeader = document.getElementById("teksStatusCloudHeader");
       if (!gasUrl) {
-        alert("Masukkan URL Google Apps Script terlebih dahulu!");
-        return;
+        if (!silent) alert("Masukkan URL Google Apps Script terlebih dahulu!");
+        return { status: "error", message: "URL belum diisi" };
       }
       const sessionToken = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
       if (!sessionToken && !adminPassMem) {
-        alert("Silakan kunci & login ulang terlebih dahulu untuk memverifikasi akses tarik data dari Cloud.");
-        return;
+        if (!silent) alert("Silakan kunci & login ulang terlebih dahulu untuk memverifikasi akses tarik data dari Cloud.");
+        return { status: "error", message: "Sesi belum aktif" };
       }
 
-      if (statusBox) {
+      if (statusBox && !silent) {
         statusBox.className = "text-xs rounded-lg p-2.5 bg-amber-50 text-amber-800 border border-amber-200 block";
         statusBox.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Mengambil database terbaru dari Google Drive Cloud...`;
       }
+      if (teksHeader && silent) teksHeader.textContent = "Menarik data...";
 
       try {
         const res = await panggilServerAuthGas(gasUrl, {
@@ -1810,18 +1833,55 @@
           localStorage.setItem("cbt_master_sekolah", JSON.stringify(dbSekolah));
           localStorage.setItem("cbt_jadwal_gambar", dbSekolah.jadwalGambar || "");
           muatDatabaseDariStorage();
+          const nMapel = (dbSekolah.daftarUjian || []).length;
+          const nSiswa = (dbSekolah.daftarSiswa || []).length;
           if (statusBox) {
             statusBox.className = "text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200 block";
-            statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i> <b>Data berhasil ditarik dari Cloud!</b> (${(dbSekolah.daftarUjian || []).length} mapel, ${(dbSekolah.daftarSiswa || []).length} siswa).`;
+            statusBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600"></i> <b>Data berhasil ditarik dari Cloud!</b> (${nMapel} mapel, ${nSiswa} siswa).`;
           }
+          if (teksHeader) teksHeader.textContent = silent ? `Cloud ✓ (${nMapel} mapel)` : "Cloud Tersinkron ✓";
+          return { status: "success", db: dbSekolah };
         } else {
           throw new Error(res.message || "Belum ada data di Cloud.");
         }
       } catch (e) {
-        if (statusBox) {
+        if (statusBox && !silent) {
           statusBox.className = "text-xs rounded-lg p-2.5 bg-red-50 text-red-800 border border-red-200 block";
           statusBox.innerHTML = `<i class="fa-solid fa-triangle-exclamation text-red-600"></i> ${e.message}`;
         }
+        if (teksHeader && silent) teksHeader.textContent = "Tarik gagal / offline";
+        return { status: "error", message: e.message || String(e) };
+      }
+    }
+
+    let sedangAutoTarikCloud = false;
+
+    /**
+     * Dipanggil setelah login/setup berhasil.
+     * Menarik data cloud secara senyap agar perangkat baru langsung punya data terbaru
+     * (mencegah panel admin kosong dan risiko push data kosong).
+     */
+    async function autoTarikCloudSetelahLogin() {
+      if (sedangAutoTarikCloud) return;
+      const gasUrl = ambilGasUrlTerbaru();
+      if (!gasUrl) return;
+      if (!sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) && !adminPassMem) return;
+
+      // Pastikan URL tersimpan di state
+      if (dbSekolah && !dbSekolah.googleScriptUrl) {
+        dbSekolah.googleScriptUrl = gasUrl;
+      }
+
+      const teksHeader = document.getElementById("teksStatusCloudHeader");
+      if (teksHeader) teksHeader.textContent = "Menarik data cloud...";
+
+      sedangAutoTarikCloud = true;
+      try {
+        await tarikDatabaseDariCloudAdmin(true);
+      } catch (e) {
+        console.warn("Auto-tarik cloud setelah login dilewati:", e);
+      } finally {
+        sedangAutoTarikCloud = false;
       }
     }
 
