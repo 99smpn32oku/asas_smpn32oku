@@ -446,13 +446,20 @@
   <!-- 4. LAYAR SELESAI UJIAN                                   -->
   <!-- ======================================================== -->
   <div id="layarSelesai" class="flex-1 flex items-center justify-center p-4 hidden">
-    <div class="bg-white rounded-3xl shadow-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4">
+    <div id="kartuSelesai" class="bg-white rounded-3xl shadow-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4">
       <img src="logo.png" alt="SMP Negeri 32 OKU" class="w-16 h-16 object-contain mx-auto drop-shadow-md">
       <div>
-        <h2 class="text-xl font-bold text-slate-800">Ujian Telah Selesai!</h2>
-        <p id="teksStatusKirim" class="text-xs text-slate-500">Jawaban Anda sedang dikirim ke server...</p>
+        <div id="ikonSelesai" class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl mx-auto mb-2">
+          <i class="fa-solid fa-circle-check"></i>
+        </div>
+        <h2 id="judulSelesai" class="text-xl font-bold text-slate-800">Ujian Telah Selesai!</h2>
+        <p id="subJudulSelesai" class="text-xs text-slate-500 mt-1 leading-relaxed">Jawaban Anda telah dikumpulkan.</p>
+        <p id="teksStatusKirim" class="text-xs text-slate-500 mt-1">Jawaban Anda sedang dikirim ke server...</p>
         <span class="text-[10px] text-blue-700 font-bold block mt-1">SMP NEGERI 32 OKU</span>
       </div>
+
+      <!-- Banner khusus diskualifikasi / auto-submit -->
+      <div id="bannerSelesaiKhusus" class="hidden rounded-xl p-3 text-[11px] text-left leading-relaxed border"></div>
 
       <div class="bg-slate-50 rounded-2xl p-4 space-y-2 text-xs text-left">
         <div class="flex justify-between py-1 border-b border-slate-200">
@@ -2801,9 +2808,101 @@
         if (boxPesanRahasia) boxPesanRahasia.classList.remove("hidden");
       }
 
+      // Sesuaikan pesan layar selesai: normal / waktu habis / diskualifikasi
+      aturTampilanLayarSelesai(karenaCurang, alasan || "");
+
       document.getElementById("layarUjian").classList.add("hidden");
       document.getElementById("layarSelesai").classList.remove("hidden");
       perbaruiUIStatusKirim();
+    }
+
+    function aturTampilanLayarSelesai(karenaCurang, alasan) {
+      const judul = document.getElementById("judulSelesai");
+      const sub = document.getElementById("subJudulSelesai");
+      const ikon = document.getElementById("ikonSelesai");
+      const banner = document.getElementById("bannerSelesaiKhusus");
+      const kartu = document.getElementById("kartuSelesai");
+      const alasanLower = String(alasan || "").toLowerCase();
+      const karenaWaktuHabis = !karenaCurang && (alasanLower.includes("waktu habis") || alasanLower.includes("auto-submit"));
+
+      if (karenaCurang) {
+        if (judul) {
+          judul.textContent = "Ujian Dihentikan — Diskualifikasi";
+          judul.className = "text-xl font-bold text-red-800";
+        }
+        if (sub) {
+          sub.textContent = "Sesi ujian Anda dikunci otomatis karena melanggar ketentuan anti-curang.";
+          sub.className = "text-xs text-red-700/80 mt-1 leading-relaxed";
+        }
+        if (ikon) {
+          ikon.className = "w-14 h-14 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center text-2xl mx-auto mb-2";
+          ikon.innerHTML = `<i class="fa-solid fa-ban"></i>`;
+        }
+        if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-red-200 max-w-md w-full p-6 text-center space-y-4";
+        if (banner) {
+          banner.className = "rounded-xl p-3 text-[11px] text-left leading-relaxed border bg-red-50 border-red-200 text-red-900";
+          banner.innerHTML = `
+            <div class="flex items-start gap-2">
+              <i class="fa-solid fa-triangle-exclamation text-red-600 mt-0.5 shrink-0"></i>
+              <div>
+                <b>Anda didiskualifikasi.</b>
+                Ujian dikumpulkan otomatis setelah melampaui batas toleransi pelanggaran (keluar dari layar ujian).
+                ${alasan ? `<br><span class="text-red-800/90">Catatan: ${alasan.replace(/</g, "&lt;")}</span>` : ""}
+                <br>Silakan laporkan ke pengawas/guru jika ada keberatan atau kendala teknis.
+              </div>
+            </div>`;
+          banner.classList.remove("hidden");
+        }
+        return;
+      }
+
+      if (karenaWaktuHabis) {
+        if (judul) {
+          judul.textContent = "Waktu Ujian Habis";
+          judul.className = "text-xl font-bold text-amber-800";
+        }
+        if (sub) {
+          sub.textContent = "Jawaban yang sudah Anda kerjakan dikumpulkan otomatis.";
+          sub.className = "text-xs text-amber-800/80 mt-1 leading-relaxed";
+        }
+        if (ikon) {
+          ikon.className = "w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl mx-auto mb-2";
+          ikon.innerHTML = `<i class="fa-solid fa-hourglass-end"></i>`;
+        }
+        if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-amber-200 max-w-md w-full p-6 text-center space-y-4";
+        if (banner) {
+          banner.className = "rounded-xl p-3 text-[11px] text-left leading-relaxed border bg-amber-50 border-amber-200 text-amber-900";
+          banner.innerHTML = `
+            <div class="flex items-start gap-2">
+              <i class="fa-solid fa-clock text-amber-600 mt-0.5 shrink-0"></i>
+              <div>
+                <b>Waktu pengerjaan telah habis.</b>
+                Sistem mengumpulkan jawaban secara otomatis. Soal yang belum dijawab tetap tercatat sebagai kosong.
+              </div>
+            </div>`;
+          banner.classList.remove("hidden");
+        }
+        return;
+      }
+
+      // Selesai normal (murid menekan kumpulkan)
+      if (judul) {
+        judul.textContent = "Ujian Telah Selesai!";
+        judul.className = "text-xl font-bold text-slate-800";
+      }
+      if (sub) {
+        sub.textContent = "Jawaban Anda telah dikumpulkan.";
+        sub.className = "text-xs text-slate-500 mt-1 leading-relaxed";
+      }
+      if (ikon) {
+        ikon.className = "w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl mx-auto mb-2";
+        ikon.innerHTML = `<i class="fa-solid fa-circle-check"></i>`;
+      }
+      if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4";
+      if (banner) {
+        banner.classList.add("hidden");
+        banner.innerHTML = "";
+      }
     }
 
     function kembaliKePortalMuridSetelahSelesai() {
