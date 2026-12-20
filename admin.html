@@ -17,6 +17,45 @@
       border-color: #2563eb;
       background-color: #eff6ff;
     }
+    /* Admin UI polish */
+    html { scroll-behavior: smooth; }
+    body { -webkit-font-smoothing: antialiased; }
+    .admin-header-btn {
+      white-space: nowrap;
+    }
+    .admin-tab-btn {
+      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+      white-space: nowrap;
+    }
+    .admin-tab-btn:hover:not(.admin-tab-active) {
+      background-color: #f8fafc;
+    }
+    .admin-tab-active {
+      border-color: #2563eb !important;
+      color: #2563eb !important;
+    }
+    .stat-card {
+      transition: box-shadow 0.15s ease, transform 0.15s ease;
+    }
+    .stat-card:hover {
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+    }
+    /* Scrollbar lembut untuk tabel */
+    .overflow-x-auto::-webkit-scrollbar { height: 6px; }
+    .overflow-x-auto::-webkit-scrollbar-track { background: #f1f5f9; border-radius: 3px; }
+    .overflow-x-auto::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    .overflow-x-auto::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    /* Sticky offset dinamis via CSS var */
+    #adminSubNav { top: var(--admin-header-h, 57px); }
+    @media (max-width: 640px) {
+      .admin-header-btn .btn-label { display: none; }
+      .admin-tab-btn .tab-label-full { display: none; }
+      .admin-tab-btn .tab-label-short { display: inline; }
+    }
+    @media (min-width: 641px) {
+      .admin-tab-btn .tab-label-short { display: none; }
+      .admin-tab-btn .tab-label-full { display: inline; }
+    }
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 font-sans min-h-screen flex flex-col justify-between">
@@ -113,131 +152,138 @@
   <div id="adminAppContainer" class="hidden flex-1 flex flex-col justify-between">
 
   <!-- Header Admin -->
-  <header class="bg-slate-900 text-white shadow-md sticky top-0 z-30">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap justify-between items-center gap-3">
-      <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-xl text-yellow-300 shadow">
+  <header id="adminHeader" class="bg-slate-900 text-white shadow-md sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap justify-between items-center gap-2 sm:gap-3">
+      <div class="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+        <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-600 flex items-center justify-center text-lg sm:text-xl text-yellow-300 shadow shrink-0">
           <i class="fa-solid fa-school-flag"></i>
         </div>
-        <div>
-          <h1 class="font-bold text-base sm:text-lg leading-tight flex items-center gap-2">
-            Portal Admin CBT Sekolah
-            <span class="bg-blue-800 text-blue-200 text-[10px] font-semibold px-2 py-0.5 rounded">Tata Usaha</span>
+        <div class="min-w-0">
+          <h1 class="font-bold text-sm sm:text-base leading-tight flex items-center gap-1.5 sm:gap-2 truncate">
+            Portal Admin CBT
+            <span class="bg-blue-800 text-blue-200 text-[9px] sm:text-[10px] font-semibold px-1.5 sm:px-2 py-0.5 rounded shrink-0">Tata Usaha</span>
           </h1>
-          <p class="text-xs text-slate-400">Pengelolaan Semua Mata Pelajaran, Jadwal & Kontrol Akses Ujian</p>
+          <p class="text-[10px] sm:text-xs text-slate-400 truncate hidden sm:block">Pengelolaan Mapel, Jadwal & Kontrol Akses Ujian</p>
         </div>
       </div>
 
-      <div class="flex items-center gap-2 flex-wrap">
-        <button onclick="sinkronkanKeCloud(false)" id="btnSinkronCloudHeader" title="Kirim perubahan soal & status ujian ke Cloud agar langsung tampil di HP semua murid" class="bg-blue-700 hover:bg-blue-600 text-white text-xs px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 border border-blue-500 shadow cursor-pointer">
+      <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+        <button onclick="sinkronkanKeCloud(false)" id="btnSinkronCloudHeader" title="Kirim perubahan soal & status ujian ke Cloud agar langsung tampil di HP semua murid" class="admin-header-btn bg-blue-700 hover:bg-blue-600 text-white text-xs px-2.5 sm:px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 border border-blue-500 shadow cursor-pointer">
           <i class="fa-solid fa-cloud-arrow-up text-yellow-300"></i>
-          <span id="teksStatusCloudHeader">Sinkron Cloud</span>
+          <span id="teksStatusCloudHeader" class="btn-label">Sinkron Cloud</span>
         </button>
-        <button onclick="muatDatabaseContoh()" title="Menambahkan paket soal & siswa contoh tanpa menghapus atau mengganti data yang sudah ada" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 border border-slate-700">
-          <i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i> Tambah Data Contoh
+        <button onclick="muatDatabaseContoh()" title="Menambahkan paket soal & siswa contoh tanpa menghapus atau mengganti data yang sudah ada" class="admin-header-btn bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs px-2.5 sm:px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 border border-slate-700">
+          <i class="fa-solid fa-wand-magic-sparkles text-yellow-300"></i>
+          <span class="btn-label">Data Contoh</span>
         </button>
-        <button onclick="bukaPortalMurid()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-3.5 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow">
-          <i class="fa-solid fa-arrow-up-right-from-square"></i> Buka Portal Murid
+        <button onclick="bukaPortalMurid()" title="Buka Portal Murid di tab baru" class="admin-header-btn bg-emerald-600 hover:bg-emerald-500 text-white text-xs px-2.5 sm:px-3.5 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow">
+          <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          <span class="btn-label">Portal Murid</span>
         </button>
-        <button onclick="kunciPortalAdmin()" title="Kunci Portal Admin Sekarang" class="bg-red-700 hover:bg-red-600 text-white text-xs px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow cursor-pointer">
-          <i class="fa-solid fa-lock"></i> Kunci
+        <button onclick="kunciPortalAdmin()" title="Kunci Portal Admin Sekarang" class="admin-header-btn bg-red-700 hover:bg-red-600 text-white text-xs px-2.5 sm:px-3 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow cursor-pointer">
+          <i class="fa-solid fa-lock"></i>
+          <span class="btn-label">Kunci</span>
         </button>
       </div>
     </div>
   </header>
 
   <!-- Sub-Navigasi Tab Admin -->
-  <div class="bg-white border-b border-slate-200 sticky top-[57px] z-20 shadow-sm">
-    <div class="max-w-7xl mx-auto px-4 flex gap-4 text-xs font-bold overflow-x-auto">
-      <button onclick="gantiTabAdmin('ujian')" id="navTabUjian" class="py-3 px-2 border-b-2 border-blue-600 text-blue-600 flex items-center gap-2">
-        <i class="fa-solid fa-layer-group text-sm"></i>
-        <span>Kelola Mata Pelajaran & Soal</span>
-        <span id="badgeTotalUjian" class="bg-blue-100 text-blue-800 px-1.5 py-0.2 rounded-full text-[10px]">0</span>
+  <div id="adminSubNav" class="bg-white border-b border-slate-200 sticky z-20 shadow-sm">
+    <div class="max-w-7xl mx-auto px-2 sm:px-4 flex gap-1 sm:gap-2 text-xs font-bold overflow-x-auto scrollbar-thin">
+      <button onclick="gantiTabAdmin('ujian')" id="navTabUjian" class="admin-tab-btn admin-tab-active py-2.5 sm:py-3 px-2.5 sm:px-3 border-b-2 border-blue-600 text-blue-600 flex items-center gap-1.5 sm:gap-2 rounded-t-lg">
+        <i class="fa-solid fa-layer-group text-sm shrink-0"></i>
+        <span class="tab-label-full">Kelola Mata Pelajaran & Soal</span>
+        <span class="tab-label-short">Mapel & Soal</span>
+        <span id="badgeTotalUjian" class="bg-blue-100 text-blue-800 px-1.5 py-0.5 rounded-full text-[10px] leading-none">0</span>
       </button>
 
-      <button onclick="gantiTabAdmin('siswa')" id="navTabSiswa" class="py-3 px-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-2">
-        <i class="fa-solid fa-user-graduate text-sm"></i>
-        <span>Data Peserta Ujian (Siswa)</span>
-        <span id="badgeTotalSiswa" class="bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded-full text-[10px]">0</span>
+      <button onclick="gantiTabAdmin('siswa')" id="navTabSiswa" class="admin-tab-btn py-2.5 sm:py-3 px-2.5 sm:px-3 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-1.5 sm:gap-2 rounded-t-lg">
+        <i class="fa-solid fa-user-graduate text-sm shrink-0"></i>
+        <span class="tab-label-full">Data Peserta Ujian (Siswa)</span>
+        <span class="tab-label-short">Peserta</span>
+        <span id="badgeTotalSiswa" class="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded-full text-[10px] leading-none">0</span>
       </button>
 
-      <button onclick="gantiTabAdmin('jadwal')" id="navTabJadwal" class="py-3 px-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-2">
-        <i class="fa-regular fa-calendar-days text-sm"></i>
-        <span>Jadwal Ujian Resmi (Foto/Gambar)</span>
-        <span id="badgeStatusJadwal" class="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded-full text-[10px]">Belum Ada</span>
+      <button onclick="gantiTabAdmin('jadwal')" id="navTabJadwal" class="admin-tab-btn py-2.5 sm:py-3 px-2.5 sm:px-3 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-1.5 sm:gap-2 rounded-t-lg">
+        <i class="fa-regular fa-calendar-days text-sm shrink-0"></i>
+        <span class="tab-label-full">Jadwal Ujian Resmi</span>
+        <span class="tab-label-short">Jadwal</span>
+        <span id="badgeStatusJadwal" class="bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-full text-[10px] leading-none">Belum Ada</span>
       </button>
 
-      <button onclick="gantiTabAdmin('pengaturan')" id="navTabPengaturan" class="py-3 px-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-2">
-        <i class="fa-solid fa-gears text-sm"></i>
-        <span>Google Sheets & Backup Database</span>
+      <button onclick="gantiTabAdmin('pengaturan')" id="navTabPengaturan" class="admin-tab-btn py-2.5 sm:py-3 px-2.5 sm:px-3 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-1.5 sm:gap-2 rounded-t-lg">
+        <i class="fa-solid fa-gears text-sm shrink-0"></i>
+        <span class="tab-label-full">Google Sheets & Backup</span>
+        <span class="tab-label-short">Pengaturan</span>
       </button>
     </div>
   </div>
 
   <!-- Main Content -->
-  <main class="max-w-7xl mx-auto px-4 py-6 flex-1 w-full space-y-6">
+  <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 flex-1 w-full space-y-5 sm:space-y-6">
 
     <!-- ======================================================== -->
     <!-- TAB 1: KELOLA MATA PELAJARAN & SOAL (SEMUA KELAS)       -->
     <!-- ======================================================== -->
-    <section id="kontenTabUjian" class="space-y-5">
+    <section id="kontenTabUjian" class="space-y-4 sm:space-y-5">
       
       <!-- Stat Cards -->
-      <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-lg">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 text-xs">
+        <div class="stat-card bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2.5 sm:gap-3">
+          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-base sm:text-lg shrink-0">
             <i class="fa-solid fa-book-open"></i>
           </div>
-          <div>
-            <span class="text-slate-500 block">Total Mata Pelajaran</span>
-            <span class="text-lg font-bold text-slate-800" id="statTotalMapel">0</span>
+          <div class="min-w-0">
+            <span class="text-slate-500 block text-[10px] sm:text-xs truncate">Total Mata Pelajaran</span>
+            <span class="text-base sm:text-lg font-bold text-slate-800" id="statTotalMapel">0</span>
           </div>
         </div>
 
-        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-lg">
+        <div class="stat-card bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2.5 sm:gap-3">
+          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-base sm:text-lg shrink-0">
             <i class="fa-solid fa-door-open"></i>
           </div>
-          <div>
-            <span class="text-slate-500 block">Ujian DIBUKA (Aktif)</span>
-            <span class="text-lg font-bold text-emerald-600" id="statUjianBuka">0</span>
+          <div class="min-w-0">
+            <span class="text-slate-500 block text-[10px] sm:text-xs truncate">Ujian DIBUKA</span>
+            <span class="text-base sm:text-lg font-bold text-emerald-600" id="statUjianBuka">0</span>
           </div>
         </div>
 
-        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-red-50 text-red-600 flex items-center justify-center text-lg">
+        <div class="stat-card bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2.5 sm:gap-3">
+          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-red-50 text-red-600 flex items-center justify-center text-base sm:text-lg shrink-0">
             <i class="fa-solid fa-lock"></i>
           </div>
-          <div>
-            <span class="text-slate-500 block">Ujian DITUTUP (Terkunci)</span>
-            <span class="text-lg font-bold text-red-600" id="statUjianTutup">0</span>
+          <div class="min-w-0">
+            <span class="text-slate-500 block text-[10px] sm:text-xs truncate">Ujian DITUTUP</span>
+            <span class="text-base sm:text-lg font-bold text-red-600" id="statUjianTutup">0</span>
           </div>
         </div>
 
-        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-3">
-          <div class="w-10 h-10 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center text-lg">
+        <div class="stat-card bg-white p-3 sm:p-4 rounded-xl border border-slate-200 shadow-sm flex items-center gap-2.5 sm:gap-3">
+          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center text-base sm:text-lg shrink-0">
             <i class="fa-solid fa-users-rectangle"></i>
           </div>
-          <div>
-            <span class="text-slate-500 block">Total Tingkat / Kelas</span>
-            <span class="text-lg font-bold text-purple-700" id="statTotalKelas">0</span>
+          <div class="min-w-0">
+            <span class="text-slate-500 block text-[10px] sm:text-xs truncate">Total Tingkat / Kelas</span>
+            <span class="text-base sm:text-lg font-bold text-purple-700" id="statTotalKelas">0</span>
           </div>
         </div>
       </div>
 
       <!-- Toolbar Filter & Tambah Ujian -->
-      <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-wrap justify-between items-center gap-3">
-        <div class="flex items-center gap-3 flex-wrap">
+      <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-3 sm:p-4 flex flex-wrap justify-between items-center gap-2.5 sm:gap-3">
+        <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
           <div class="flex items-center gap-1.5 text-xs text-slate-600">
             <i class="fa-solid fa-filter text-slate-400"></i>
-            <span class="font-bold">Filter Kelas:</span>
+            <span class="font-bold hidden sm:inline">Filter Kelas:</span>
             <select id="filterKelas" onchange="filterDaftarUjian()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none bg-slate-50">
               <option value="SEMUA">Semua Kelas</option>
             </select>
           </div>
 
           <div class="flex items-center gap-1.5 text-xs text-slate-600">
-            <span class="font-bold">Status:</span>
+            <span class="font-bold hidden sm:inline">Status:</span>
             <select id="filterStatus" onchange="filterDaftarUjian()" class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold outline-none bg-slate-50">
               <option value="SEMUA">Semua Status</option>
               <option value="BUKA">Hanya yang DIBUKA</option>
@@ -246,15 +292,21 @@
           </div>
         </div>
 
-        <div class="flex items-center gap-2 flex-wrap">
-          <button onclick="hapusUjianMassal('filter')" id="btnHapusUjianFilter" title="Hapus mata pelajaran yang sedang ditampilkan (sesuai filter kelas/status)" class="bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 text-xs px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
-            <i class="fa-solid fa-filter-circle-xmark"></i> Hapus Sesuai Filter
+        <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+          <button onclick="hapusUjianMassal('filter')" id="btnHapusUjianFilter" title="Hapus mata pelajaran yang sedang ditampilkan (sesuai filter kelas/status)" class="bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 text-xs px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-filter-circle-xmark"></i>
+            <span class="hidden sm:inline">Hapus Sesuai Filter</span>
+            <span class="sm:hidden">Filter</span>
           </button>
-          <button onclick="hapusUjianMassal('semua')" id="btnHapusSemuaUjian" title="Hapus seluruh mata pelajaran di database admin" class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 text-xs px-3.5 py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
-            <i class="fa-solid fa-trash-can"></i> Hapus Semua Mapel
+          <button onclick="hapusUjianMassal('semua')" id="btnHapusSemuaUjian" title="Hapus seluruh mata pelajaran di database admin" class="bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 text-xs px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer">
+            <i class="fa-solid fa-trash-can"></i>
+            <span class="hidden sm:inline">Hapus Semua Mapel</span>
+            <span class="sm:hidden">Semua</span>
           </button>
-          <button onclick="bukaModalFormUjianBaru()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-4 py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow cursor-pointer">
-            <i class="fa-solid fa-plus-circle"></i> Tambah Mata Pelajaran Baru
+          <button onclick="bukaModalFormUjianBaru()" class="bg-blue-700 hover:bg-blue-800 text-white text-xs px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl font-bold transition flex items-center gap-1.5 shadow cursor-pointer">
+            <i class="fa-solid fa-plus-circle"></i>
+            <span class="hidden sm:inline">Tambah Mata Pelajaran Baru</span>
+            <span class="sm:hidden">Tambah Mapel</span>
           </button>
         </div>
       </div>
@@ -940,7 +992,7 @@
     </div>
   </div>
 
-  <footer class="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-500">
+  <footer class="bg-white border-t border-slate-200 py-3 text-center text-[11px] sm:text-xs text-slate-500">
     CBT SMP Online &copy; 2026 • Sistem Tata Usaha & Ujian Terpusat
   </footer>
 
@@ -1200,6 +1252,10 @@
         expiresAt: Date.now() + SESSION_TIMEOUT_MS
       }));
       perbaruiTimerInaktivitas();
+      // Pastikan posisi sticky sub-nav mengikuti tinggi header aktual
+      if (typeof sinkronkanTinggiHeaderAdmin === "function") {
+        requestAnimationFrame(sinkronkanTinggiHeaderAdmin);
+      }
       if (!adminSudahInisialisasi) {
         adminSudahInisialisasi = true;
         muatDatabaseDariStorage();
@@ -1585,8 +1641,19 @@
       statusEl.classList.remove("hidden");
     }
 
+    // Sinkronkan tinggi header agar sub-nav sticky pas
+    function sinkronkanTinggiHeaderAdmin() {
+      const hdr = document.getElementById("adminHeader");
+      if (hdr) {
+        document.documentElement.style.setProperty("--admin-header-h", hdr.offsetHeight + "px");
+      }
+    }
+
     // Inisialisasi awal dengan Gerbang Keamanan Admin
     window.addEventListener("DOMContentLoaded", () => {
+      sinkronkanTinggiHeaderAdmin();
+      window.addEventListener("resize", sinkronkanTinggiHeaderAdmin);
+
       ["click", "keydown", "mousemove", "touchstart"].forEach(evt => {
         document.addEventListener(evt, () => {
           if (!document.getElementById("adminAppContainer").classList.contains("hidden")) {
@@ -2074,11 +2141,12 @@
       const setTabBtn = (id, active) => {
         const el = document.getElementById(id);
         if (!el) return;
-        if (active) {
-          el.className = "py-3 px-2 border-b-2 border-blue-600 text-blue-600 flex items-center gap-2";
-        } else {
-          el.className = "py-3 px-2 border-b-2 border-transparent text-slate-500 hover:text-slate-800 flex items-center gap-2";
-        }
+        // Pertahankan struktur kelas UI (admin-tab-btn + label responsif)
+        el.classList.toggle("admin-tab-active", active);
+        el.classList.toggle("border-blue-600", active);
+        el.classList.toggle("text-blue-600", active);
+        el.classList.toggle("border-transparent", !active);
+        el.classList.toggle("text-slate-500", !active);
       };
 
       setTabBtn("navTabUjian", tab === 'ujian');
