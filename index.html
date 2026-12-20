@@ -449,10 +449,12 @@
     <div id="kartuSelesai" class="bg-white rounded-3xl shadow-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4">
       <img src="logo.png" alt="SMP Negeri 32 OKU" class="w-16 h-16 object-contain mx-auto drop-shadow-md">
       <div>
-        <div id="ikonSelesai" class="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl mx-auto mb-2">
-          <i class="fa-solid fa-circle-check"></i>
+        <div class="flex items-center justify-center gap-2 flex-wrap">
+          <h2 id="judulSelesai" class="text-xl font-bold text-slate-800">Ujian Telah Selesai!</h2>
+          <span id="ikonSelesai" class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-emerald-50 text-emerald-600 text-sm shrink-0" title="Status">
+            <i class="fa-solid fa-circle-check"></i>
+          </span>
         </div>
-        <h2 id="judulSelesai" class="text-xl font-bold text-slate-800">Ujian Telah Selesai!</h2>
         <p id="subJudulSelesai" class="text-xs text-slate-500 mt-1 leading-relaxed">Jawaban Anda telah dikumpulkan.</p>
         <p id="teksStatusKirim" class="text-xs text-slate-500 mt-1">Jawaban Anda sedang dikirim ke server...</p>
         <span class="text-[10px] text-blue-700 font-bold block mt-1">SMP NEGERI 32 OKU</span>
@@ -1855,7 +1857,7 @@
       document.getElementById("konfMapel").textContent = `${paketSoalAktif.mapel} (${paketSoalAktif.kelas})`;
       document.getElementById("konfNama").textContent = identitasMurid.nama;
       document.getElementById("konfPesertaKelas").textContent = `${identitasMurid.noPeserta} / Kelas ${identitasMurid.kelas}`;
-      document.getElementById("konfDurasi").textContent = paketSoalAktif.durasi;
+      document.getElementById("konfDurasi").textContent = `${paketSoalAktif.durasi} Menit`;
 
       document.getElementById("layarPortalSiswa").classList.add("hidden");
       document.getElementById("layarKonfirmasi").classList.remove("hidden");
@@ -2825,6 +2827,13 @@
       const alasanLower = String(alasan || "").toLowerCase();
       const karenaWaktuHabis = !karenaCurang && (alasanLower.includes("waktu habis") || alasanLower.includes("auto-submit"));
 
+      // Ikon kecil di kanan judul (bukan di bawah logo)
+      const setIkonSelesai = (warnaBg, warnaTeks, faClass) => {
+        if (!ikon) return;
+        ikon.className = `inline-flex items-center justify-center w-7 h-7 rounded-full ${warnaBg} ${warnaTeks} text-sm shrink-0`;
+        ikon.innerHTML = `<i class="fa-solid ${faClass}"></i>`;
+      };
+
       if (karenaCurang) {
         if (judul) {
           judul.textContent = "Ujian Dihentikan — Diskualifikasi";
@@ -2834,10 +2843,7 @@
           sub.textContent = "Sesi ujian Anda dikunci otomatis karena melanggar ketentuan anti-curang.";
           sub.className = "text-xs text-red-700/80 mt-1 leading-relaxed";
         }
-        if (ikon) {
-          ikon.className = "w-14 h-14 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center text-2xl mx-auto mb-2";
-          ikon.innerHTML = `<i class="fa-solid fa-ban"></i>`;
-        }
+        setIkonSelesai("bg-red-50", "text-red-600", "fa-ban");
         if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-red-200 max-w-md w-full p-6 text-center space-y-4";
         if (banner) {
           banner.className = "rounded-xl p-3 text-[11px] text-left leading-relaxed border bg-red-50 border-red-200 text-red-900";
@@ -2865,10 +2871,7 @@
           sub.textContent = "Jawaban yang sudah Anda kerjakan dikumpulkan otomatis.";
           sub.className = "text-xs text-amber-800/80 mt-1 leading-relaxed";
         }
-        if (ikon) {
-          ikon.className = "w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl mx-auto mb-2";
-          ikon.innerHTML = `<i class="fa-solid fa-hourglass-end"></i>`;
-        }
+        setIkonSelesai("bg-amber-50", "text-amber-600", "fa-hourglass-end");
         if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-amber-200 max-w-md w-full p-6 text-center space-y-4";
         if (banner) {
           banner.className = "rounded-xl p-3 text-[11px] text-left leading-relaxed border bg-amber-50 border-amber-200 text-amber-900";
@@ -2894,10 +2897,7 @@
         sub.textContent = "Jawaban Anda telah dikumpulkan.";
         sub.className = "text-xs text-slate-500 mt-1 leading-relaxed";
       }
-      if (ikon) {
-        ikon.className = "w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl mx-auto mb-2";
-        ikon.innerHTML = `<i class="fa-solid fa-circle-check"></i>`;
-      }
+      setIkonSelesai("bg-emerald-50", "text-emerald-600", "fa-circle-check");
       if (kartu) kartu.className = "bg-white rounded-3xl shadow-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-4";
       if (banner) {
         banner.classList.add("hidden");
