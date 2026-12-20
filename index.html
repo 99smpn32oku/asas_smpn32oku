@@ -1190,6 +1190,26 @@
       document.getElementById("modalZoomJadwal").classList.add("hidden");
     }
 
+    // Hitung butir soal aktual (menjodohkan = per baris, esai = per soal)
+    function hitungJumlahButirSoal(ujian) {
+      let total = 0;
+      (ujian.daftarSoal || []).forEach((s) => {
+        if (!s) return;
+        if (s.tipe === "MENJODOHKAN") {
+          const n = Array.isArray(s.pasangan) ? s.pasangan.length : 0;
+          total += n > 0 ? n : 1;
+        } else {
+          total += 1;
+        }
+      });
+      if (Array.isArray(ujian.daftarEsai)) {
+        total += ujian.daftarEsai.filter((e) => e && (((e.teks || "").trim()) || e.gambar)).length;
+      } else if (ujian.soalEsai && (((ujian.soalEsai.teks || "").trim()) || ujian.soalEsai.gambar)) {
+        total += 1;
+      }
+      return total;
+    }
+
     function ekstrakTingkatKelas(strKelas) {
       if (!strKelas) return "";
       const s = String(strKelas).toUpperCase();
@@ -1294,7 +1314,7 @@
 
       list.forEach(ujian => {
         const isBuka = (ujian.statusBuka === true);
-        const totalSoal = (ujian.daftarSoal || []).length + (ujian.soalEsai && ujian.soalEsai.teks ? 1 : 0);
+        const totalSoal = hitungJumlahButirSoal(ujian);
 
         const card = document.createElement("div");
         card.className = `bg-white rounded-2xl p-4 border-2 transition shadow-sm space-y-3 ${
