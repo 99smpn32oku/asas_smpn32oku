@@ -1008,6 +1008,29 @@
 
     let idUjianSedangDiedit = null;
 
+    // Helper: Hitung butir soal aktual
+    // - PG / PG Kompleks = 1 butir per soal
+    // - Menjodohkan = 1 butir per baris pasangan (bukan 1 grup)
+    // - Esai = 1 butir per soal esai
+    function hitungJumlahButirSoal(ujian) {
+      let total = 0;
+      (ujian.daftarSoal || []).forEach((s) => {
+        if (!s) return;
+        if (s.tipe === "MENJODOHKAN") {
+          const n = Array.isArray(s.pasangan) ? s.pasangan.length : 0;
+          total += n > 0 ? n : 1;
+        } else {
+          total += 1;
+        }
+      });
+      if (Array.isArray(ujian.daftarEsai)) {
+        total += ujian.daftarEsai.filter((e) => e && (((e.teks || "").trim()) || e.gambar)).length;
+      } else if (ujian.soalEsai && (((ujian.soalEsai.teks || "").trim()) || ujian.soalEsai.gambar)) {
+        total += 1;
+      }
+      return total;
+    }
+
     // Helper: Sistem Pemetaan Tingkat / Jenjang Cerdas
     function ekstrakTingkatKelas(strKelas) {
       if (!strKelas) return "";
@@ -2199,10 +2222,7 @@
         const tr = document.createElement("tr");
         tr.className = "hover:bg-slate-50 transition border-b border-slate-100";
 
-        const jumlahEsai = Array.isArray(ujian.daftarEsai)
-          ? ujian.daftarEsai.filter(e => e && ((e.teks && e.teks.trim()) || e.gambar)).length
-          : (ujian.soalEsai && (ujian.soalEsai.teks || ujian.soalEsai.gambar) ? 1 : 0);
-        const jumlahSoal = (ujian.daftarSoal || []).length + jumlahEsai;
+        const jumlahSoal = hitungJumlahButirSoal(ujian);
         const isBuka = (ujian.statusBuka === true);
         const tampilNilai = (ujian.tampilkanNilai !== false) && (dbSekolah.tampilkanNilaiSiswa !== false);
         const tampilBobot = (ujian.tampilkanBobot !== false) && (dbSekolah.tampilkanBobotSoal !== false);
