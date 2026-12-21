@@ -406,6 +406,10 @@
             <i id="iconMuatPemantauan" class="fa-solid fa-rotate"></i>
             <span id="teksMuatPemantauan">Muat Peserta</span>
           </button>
+          <button id="btnSembunyikanPemantauan" onclick="sembunyikanPemantauanPeserta()" title="Tutup dan kosongkan daftar pemantauan" class="hidden bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold py-2 px-3.5 rounded-xl text-xs flex items-center gap-2 transition cursor-pointer">
+            <i class="fa-solid fa-eye-slash text-slate-500"></i>
+            <span>Sembunyikan Daftar</span>
+          </button>
         </div>
 
         <div id="filterPemantauan" class="hidden flex flex-wrap items-end gap-2.5">
@@ -3154,6 +3158,8 @@
           kotak.textContent = "Tidak ada ujian berstatus DIBUKA. Buka akses ujian terlebih dahulu di tab Ujian.";
         }
         ["filterPemantauan", "ringkasanPemantauan"].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add("hidden"); });
+        const btnHide0 = document.getElementById("btnSembunyikanPemantauan");
+        if (btnHide0) btnHide0.classList.add("hidden");
         return;
       }
       sel.disabled = false;
@@ -3164,9 +3170,32 @@
     function gantiUjianPemantauan() {
       dataPemantauan = null;
       ["filterPemantauan", "ringkasanPemantauan"].forEach(id => { const el = document.getElementById(id); if (el) el.classList.add("hidden"); });
+      const btnHide = document.getElementById("btnSembunyikanPemantauan");
+      if (btnHide) btnHide.classList.add("hidden");
       const kotak = document.getElementById("hasilPemantauan");
       kotak.className = "text-xs text-slate-500 italic";
       kotak.textContent = 'Tekan "Muat Peserta" untuk melihat daftar terbaru.';
+    }
+
+    function sembunyikanPemantauanPeserta() {
+      dataPemantauan = null;
+      ["filterPemantauan", "ringkasanPemantauan"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.add("hidden");
+      });
+      const ring = document.getElementById("ringkasanPemantauan");
+      if (ring) ring.innerHTML = "";
+      const cari = document.getElementById("inpPemantauanCari");
+      if (cari) cari.value = "";
+      const selStatus = document.getElementById("selPemantauanStatus");
+      if (selStatus) selStatus.value = "semua";
+      const btnHide = document.getElementById("btnSembunyikanPemantauan");
+      if (btnHide) btnHide.classList.add("hidden");
+      const kotak = document.getElementById("hasilPemantauan");
+      if (kotak) {
+        kotak.className = "text-xs text-slate-500 italic";
+        kotak.textContent = 'Daftar disembunyikan. Pilih ujian lalu tekan "Muat Peserta" untuk menampilkan lagi.';
+      }
     }
 
     async function muatPemantauanPeserta() {
@@ -3218,6 +3247,8 @@
         if (kelasSebelumnya && kelasUnik.includes(kelasSebelumnya)) selKelas.value = kelasSebelumnya;
 
         document.getElementById("filterPemantauan").classList.remove("hidden");
+        const btnHide = document.getElementById("btnSembunyikanPemantauan");
+        if (btnHide) btnHide.classList.remove("hidden");
         renderPemantauan();
       } catch (e) {
         alert("Gagal memuat peserta: " + e.message);
