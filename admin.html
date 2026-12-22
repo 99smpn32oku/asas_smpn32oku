@@ -1065,10 +1065,25 @@
     const ADMIN_AUTH_KEY = "cbt_admin_auth";
     const ADMIN_SESSION_KEY = "cbt_admin_session";
     const ADMIN_LOCKOUT_KEY = "cbt_admin_lockout";
+    // Gate lintas-tab (localStorage) agar guru.html di tab baru ikut terkunci/terbuka
+    const ADMIN_UNLOCK_GATE_KEY = "cbt_admin_unlock_gate";
     const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 menit tidak aktif -> kunci otomatis
     let timerAutoLockAdmin = null;
     let timerCountdownLockout = null;
     let adminSudahInisialisasi = false;
+
+    function tulisGateUnlockAdmin() {
+      try {
+        localStorage.setItem(ADMIN_UNLOCK_GATE_KEY, JSON.stringify({
+          unlockedAt: Date.now(),
+          expiresAt: Date.now() + SESSION_TIMEOUT_MS
+        }));
+      } catch (e) {}
+    }
+
+    function hapusGateUnlockAdmin() {
+      try { localStorage.removeItem(ADMIN_UNLOCK_GATE_KEY); } catch (e) {}
+    }
 
     function toggleLihatSandi(inputId, btn) {
       const inp = document.getElementById(inputId);
@@ -1266,6 +1281,7 @@
         sess.expiresAt = Date.now() + SESSION_TIMEOUT_MS;
         sessionStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(sess));
       } catch (e) {}
+      tulisGateUnlockAdmin();
       timerAutoLockAdmin = setTimeout(() => {
         kunciPortalAdmin("Sesi admin otomatis dikunci karena tidak aktif selama 30 menit.");
       }, SESSION_TIMEOUT_MS);
@@ -1278,6 +1294,7 @@
         unlockedAt: Date.now(),
         expiresAt: Date.now() + SESSION_TIMEOUT_MS
       }));
+      tulisGateUnlockAdmin();
       perbaruiTimerInaktivitas();
       // Pastikan posisi sticky sub-nav mengikuti tinggi header aktual
       if (typeof sinkronkanTinggiHeaderAdmin === "function") {
@@ -1297,6 +1314,7 @@
 
     function kunciPortalAdmin(pesanOpsional) {
       sessionStorage.removeItem(ADMIN_SESSION_KEY);
+      hapusGateUnlockAdmin();
       if (timerAutoLockAdmin) clearTimeout(timerAutoLockAdmin);
       document.getElementById("adminAppContainer").classList.add("hidden");
       document.getElementById("layarKunciAdmin").classList.remove("hidden");

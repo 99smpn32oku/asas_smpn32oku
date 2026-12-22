@@ -16,9 +16,65 @@
       border-color: #2563eb;
       background-color: #eff6ff;
     }
+    .soal-card-drag {
+      transition: box-shadow 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .soal-card-drag.dragging { opacity: 0.45; }
+    .soal-card-drag.drag-over {
+      border-color: #2563eb !important;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+    }
+    .drag-handle { cursor: grab; touch-action: none; }
+    .drag-handle:active { cursor: grabbing; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans min-h-screen">
+
+  <!-- LAYAR KUNCI GURU (BUTUH SESI / SANDI ADMIN) -->
+  <div id="layarKunciGuru" class="fixed inset-0 z-50 bg-slate-950 flex items-center justify-center p-4 overflow-y-auto">
+    <div class="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-slate-200 space-y-5 my-auto">
+      <div class="text-center space-y-2">
+        <div class="w-14 h-14 rounded-2xl bg-blue-700 text-yellow-300 flex items-center justify-center text-2xl mx-auto shadow-lg">
+          <i class="fa-solid fa-graduation-cap"></i>
+        </div>
+        <h2 class="text-lg font-extrabold text-slate-900">Portal Guru Terkunci</h2>
+        <p class="text-xs text-slate-500 leading-relaxed">
+          Area editor soal hanya bisa dibuka setelah login Admin Tata Usaha (perangkat &amp; browser yang sama).
+        </p>
+      </div>
+
+      <div id="panelInfoBelumSetupGuru" class="hidden space-y-3 text-xs">
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900 leading-relaxed">
+          <b><i class="fa-solid fa-circle-info"></i> Sandi Admin belum diatur.</b><br>
+          Buka <b>admin.html</b> terlebih dahulu untuk membuat sandi Admin, lalu kembali ke halaman ini.
+        </div>
+        <a href="admin.html" class="block w-full text-center bg-slate-900 hover:bg-slate-800 text-white py-3 rounded-xl font-bold text-sm shadow transition">
+          Buka Portal Admin
+        </a>
+      </div>
+
+      <div id="panelLoginGuru" class="hidden space-y-3.5 text-xs">
+        <div>
+          <label class="block font-bold text-slate-700 mb-1">Sandi Admin</label>
+          <div class="relative">
+            <input type="password" id="loginGuruPass" placeholder="Ketik sandi admin..." class="w-full border-2 border-slate-300 rounded-xl px-3.5 py-2.5 pr-10 text-sm outline-none focus:border-blue-600" onkeydown="if(event.key==='Enter') prosesLoginGuru()">
+            <button type="button" onclick="toggleLihatSandiGuru('loginGuruPass', this)" class="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700">
+              <i class="fa-regular fa-eye"></i>
+            </button>
+          </div>
+        </div>
+        <div id="errorLoginGuru" class="hidden text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5 leading-relaxed"></div>
+        <button onclick="prosesLoginGuru()" id="btnLoginGuru" class="w-full bg-blue-700 hover:bg-blue-800 text-white py-3 rounded-xl font-bold text-sm shadow transition flex items-center justify-center gap-2 cursor-pointer">
+          <i class="fa-solid fa-unlock-keyhole text-yellow-300"></i> Buka Portal Guru
+        </button>
+        <p class="text-[11px] text-slate-400 text-center">
+          Atau login di <a href="admin.html" class="text-blue-600 font-semibold hover:underline">Portal Admin</a> lalu buka ulang halaman ini.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div id="guruAppContainer" class="hidden min-h-screen flex flex-col">
 
   <!-- Top Navigation -->
   <header class="bg-blue-700 text-white shadow-md sticky top-0 z-30">
@@ -144,6 +200,10 @@
         </div>
       </div>
 
+      <p class="text-[11px] text-slate-500 mb-2 flex items-center gap-1.5">
+        <i class="fa-solid fa-grip-vertical text-slate-400"></i>
+        Geser ikon <b>⋮⋮</b> di kiri setiap soal untuk mengubah urutan (drag &amp; drop).
+      </p>
       <!-- Wadah Daftar Soal -->
       <div id="wadahDaftarSoal" class="space-y-6"></div>
 
@@ -403,29 +463,222 @@
     </div>
   </div>
 
+  </div> <!-- /guruAppContainer -->
+
   <script>
     // State Aplikasi
     let daftarSoal = [];
     let daftarEsai = [];
+    let dragSoalIdx = null;
 
-    // Inisialisasi awal
-    window.addEventListener("DOMContentLoaded", () => {
+    // ===== Kunci akses guru (ikut sesi admin) =====
+    const ADMIN_AUTH_KEY = "cbt_admin_auth";
+    const ADMIN_UNLOCK_GATE_KEY = "cbt_admin_unlock_gate";
+    const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+
+    function toggleLihatSandiGuru(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      if (!inp) return;
+      if (inp.type === "password") {
+        inp.type = "text";
+        btn.innerHTML = '<i class="fa-regular fa-eye-slash"></i>';
+      } else {
+        inp.type = "password";
+        btn.innerHTML = '<i class="fa-regular fa-eye"></i>';
+      }
+    }
+
+    function sha256FallbackHex(ascii) {
+      function rightRotate(value, amount) {
+        return (value >>> amount) | (value << (32 - amount));
+      }
+      const mathPow = Math.pow;
+      const maxWord = mathPow(2, 32);
+      const lengthProperty = "length";
+      let i, j;
+      let result = "";
+      const words = [];
+      const asciiBitLength = ascii[lengthProperty] * 8;
+      let hash = sha256FallbackHex.h = sha256FallbackHex.h || [];
+      const k = sha256FallbackHex.k = sha256FallbackHex.k || [];
+      let primeCounter = k[lengthProperty];
+      const isComposite = {};
+      for (let candidate = 2; primeCounter < 64; candidate++) {
+        if (!isComposite[candidate]) {
+          for (i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+          hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+          k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+        }
+      }
+      ascii += "\x80";
+      while (ascii[lengthProperty] % 64 - 56) ascii += "\x00";
+      for (i = 0; i < ascii[lengthProperty]; i++) {
+        j = ascii.charCodeAt(i);
+        if (j >> 8) return "";
+        words[i >> 2] |= j << ((3 - i) % 4) * 8;
+      }
+      words[words[lengthProperty]] = ((asciiBitLength / maxWord) | 0);
+      words[words[lengthProperty]] = (asciiBitLength);
+      for (j = 0; j < words[lengthProperty];) {
+        const w = words.slice(j, j += 16);
+        const oldHash = hash;
+        hash = hash.slice(0, 8);
+        for (i = 0; i < 64; i++) {
+          const w15 = w[i - 15], w2 = w[i - 2];
+          const a = hash[0], e = hash[4];
+          const temp1 = hash[7] + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] + (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0);
+          const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+          hash = [(temp1 + temp2) | 0].concat(hash);
+          hash[4] = (hash[4] + temp1) | 0;
+        }
+        for (i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+      }
+      for (i = 0; i < 8; i++) {
+        for (j = 3; j + 1; j--) {
+          const b = (hash[i] >> (j * 8)) & 255;
+          result += ((b < 16) ? 0 : "") + b.toString(16);
+        }
+      }
+      return result;
+    }
+
+    async function hashPasswordPBKDF2(password, saltHex, iterations = 100000) {
+      if (window.crypto && window.crypto.subtle) {
+        const enc = new TextEncoder();
+        const keyMaterial = await window.crypto.subtle.importKey(
+          "raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveBits"]
+        );
+        const saltBytes = new Uint8Array(saltHex.match(/.{1,2}/g).map(b => parseInt(b, 16)));
+        const derivedBits = await window.crypto.subtle.deriveBits(
+          { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
+          keyMaterial, 256
+        );
+        return Array.from(new Uint8Array(derivedBits), b => b.toString(16).padStart(2, "0")).join("");
+      }
+      let h = sha256FallbackHex(unescape(encodeURIComponent(saltHex + ":" + password)));
+      for (let i = 0; i < 5000; i++) h = sha256FallbackHex(h + ":" + saltHex);
+      return "fb_" + h;
+    }
+
+    function safeEqual(a, b) {
+      if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+      return diff === 0;
+    }
+
+    function bacaGateUnlockAdmin() {
+      try {
+        const raw = localStorage.getItem(ADMIN_UNLOCK_GATE_KEY);
+        if (!raw) return null;
+        const g = JSON.parse(raw);
+        if (g && g.expiresAt && Date.now() < g.expiresAt) return g;
+      } catch (e) {}
+      return null;
+    }
+
+    function tulisGateUnlockAdmin() {
+      try {
+        localStorage.setItem(ADMIN_UNLOCK_GATE_KEY, JSON.stringify({
+          unlockedAt: Date.now(),
+          expiresAt: Date.now() + SESSION_TIMEOUT_MS
+        }));
+      } catch (e) {}
+    }
+
+    function bukaPortalGuru() {
+      document.getElementById("layarKunciGuru").classList.add("hidden");
+      document.getElementById("guruAppContainer").classList.remove("hidden");
+      tulisGateUnlockAdmin();
+      inisialisasiKontenGuru();
+    }
+
+    function tampilkanKunciGuru() {
+      document.getElementById("guruAppContainer").classList.add("hidden");
+      document.getElementById("layarKunciGuru").classList.remove("hidden");
+      const auth = localStorage.getItem(ADMIN_AUTH_KEY);
+      const panelSetup = document.getElementById("panelInfoBelumSetupGuru");
+      const panelLogin = document.getElementById("panelLoginGuru");
+      if (!auth) {
+        panelSetup.classList.remove("hidden");
+        panelLogin.classList.add("hidden");
+      } else {
+        panelSetup.classList.add("hidden");
+        panelLogin.classList.remove("hidden");
+      }
+    }
+
+    async function prosesLoginGuru() {
+      const pass = (document.getElementById("loginGuruPass").value || "");
+      const errEl = document.getElementById("errorLoginGuru");
+      const btn = document.getElementById("btnLoginGuru");
+      errEl.classList.add("hidden");
+      if (!pass) {
+        errEl.textContent = "Masukkan sandi admin terlebih dahulu!";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      const authRaw = localStorage.getItem(ADMIN_AUTH_KEY);
+      if (!authRaw) {
+        errEl.innerHTML = "Sandi Admin belum diatur. Buka <b>admin.html</b> dulu.";
+        errEl.classList.remove("hidden");
+        return;
+      }
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Memverifikasi...';
+      try {
+        const auth = JSON.parse(authRaw);
+        const hash = await hashPasswordPBKDF2(pass, auth.salt, auth.iterations || 100000);
+        if (safeEqual(hash, auth.hash)) {
+          bukaPortalGuru();
+        } else {
+          errEl.innerHTML = '<i class="fa-solid fa-circle-xmark"></i> <b>Sandi Admin salah!</b>';
+          errEl.classList.remove("hidden");
+        }
+      } catch (e) {
+        errEl.textContent = "Gagal memverifikasi sandi: " + (e.message || e);
+        errEl.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-unlock-keyhole text-yellow-300"></i> Buka Portal Guru';
+      }
+    }
+
+    function inisialisasiKontenGuru() {
+      if (window.__guruSudahInit) return;
+      window.__guruSudahInit = true;
       const savedScriptUrl = localStorage.getItem("cbt_google_script_url");
       if (savedScriptUrl) {
-        document.getElementById("googleScriptUrl").value = savedScriptUrl;
+        const el = document.getElementById("googleScriptUrl");
+        if (el) el.value = savedScriptUrl;
       }
-      
       const savedData = localStorage.getItem("cbt_paket_soal_aktif");
       if (savedData) {
         try {
-          const parsed = JSON.parse(savedData);
-          terapkanPaketSoal(parsed);
+          terapkanPaketSoal(JSON.parse(savedData));
         } catch (e) {
           muatContohLengkap();
         }
       } else {
         muatContohLengkap();
       }
+    }
+
+    // Inisialisasi awal: cek gate unlock admin
+    window.addEventListener("DOMContentLoaded", () => {
+      if (bacaGateUnlockAdmin()) {
+        bukaPortalGuru();
+      } else {
+        tampilkanKunciGuru();
+      }
+      // Perpanjang gate saat pengguna aktif di portal guru
+      ["click", "keydown", "mousemove", "touchstart"].forEach(evt => {
+        document.addEventListener(evt, () => {
+          if (!document.getElementById("guruAppContainer").classList.contains("hidden") && bacaGateUnlockAdmin()) {
+            tulisGateUnlockAdmin();
+          }
+        }, { passive: true });
+      });
     });
 
     document.getElementById("googleScriptUrl").addEventListener("change", (e) => {
@@ -552,7 +805,8 @@
       daftarSoal.forEach((soal, idx) => {
         const no = idx + 1;
         const card = document.createElement("div");
-        card.className = "bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 relative";
+        card.className = "soal-card-drag bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3 relative";
+        card.dataset.soalIdx = String(idx);
 
         let badgeTipe = "";
         if (soal.tipe === 'PG_KOMPLEKS') {
@@ -572,6 +826,9 @@
         let html = `
           <div class="flex justify-between items-center flex-wrap gap-2 border-b border-slate-200 pb-2.5">
             <div class="flex items-center gap-2">
+              <button type="button" class="drag-handle text-slate-400 hover:text-blue-600 hover:bg-blue-50 px-1.5 py-1 rounded-lg border border-transparent hover:border-blue-200 transition" title="Geser untuk mengubah urutan soal" draggable="true" data-drag-idx="${idx}">
+                <i class="fa-solid fa-grip-vertical"></i>
+              </button>
               ${isMenjodohkan 
                 ? `<span class="bg-emerald-700 text-white text-xs font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1"><i class="fa-solid fa-table-cells"></i> Soal Menjodohkan</span>` 
                 : `<span class="bg-slate-800 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">No. ${no}</span>`
@@ -666,7 +923,52 @@
         }
 
         card.innerHTML = html;
+        pasangHandlerDragSoal(card, idx);
         wadah.appendChild(card);
+      });
+    }
+
+    function pindahkanSoal(fromIdx, toIdx) {
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+      if (fromIdx >= daftarSoal.length || toIdx >= daftarSoal.length) return;
+      const [item] = daftarSoal.splice(fromIdx, 1);
+      daftarSoal.splice(toIdx, 0, item);
+      renderSemuaSoal();
+    }
+
+    function pasangHandlerDragSoal(card, idx) {
+      const handle = card.querySelector(".drag-handle");
+      if (!handle) return;
+
+      handle.addEventListener("dragstart", (e) => {
+        dragSoalIdx = idx;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+        // Delay class agar snapshot drag tidak transparan total
+        setTimeout(() => card.classList.add("dragging"), 0);
+      });
+      handle.addEventListener("dragend", () => {
+        dragSoalIdx = null;
+        card.classList.remove("dragging");
+        document.querySelectorAll(".soal-card-drag.drag-over").forEach(el => el.classList.remove("drag-over"));
+      });
+
+      card.addEventListener("dragover", (e) => {
+        if (dragSoalIdx === null) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        card.classList.add("drag-over");
+      });
+      card.addEventListener("dragleave", (e) => {
+        if (!card.contains(e.relatedTarget)) card.classList.remove("drag-over");
+      });
+      card.addEventListener("drop", (e) => {
+        e.preventDefault();
+        card.classList.remove("drag-over");
+        const from = dragSoalIdx !== null ? dragSoalIdx : parseInt(e.dataTransfer.getData("text/plain"), 10);
+        const to = idx;
+        if (!isNaN(from) && !isNaN(to) && from !== to) pindahkanSoal(from, to);
+        dragSoalIdx = null;
       });
     }
 
