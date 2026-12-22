@@ -99,6 +99,9 @@
         <button onclick="bukaPreviewHP()" class="bg-slate-700 hover:bg-slate-600 text-white text-xs sm:text-sm px-3 py-2 rounded-lg font-medium transition flex items-center gap-1.5 shadow-sm">
           <i class="fa-solid fa-mobile-screen"></i> Preview HP
         </button>
+        <span id="statusSimpanGuru" class="text-[10px] sm:text-[11px] text-blue-100 bg-blue-800/60 px-2.5 py-1.5 rounded-lg border border-blue-500/40 max-w-[11rem] sm:max-w-none truncate" title="Status penyimpanan otomatis">
+          Siap auto-simpan
+        </span>
         <button onclick="publikasikanUjian()" class="bg-yellow-400 hover:bg-yellow-300 text-blue-900 text-xs sm:text-sm px-4 py-2 rounded-lg font-bold transition flex items-center gap-1.5 shadow">
           <i class="fa-solid fa-floppy-disk"></i> Simpan Soal
         </button>
@@ -470,10 +473,15 @@
     let daftarSoal = [];
     let daftarEsai = [];
     let dragSoalIdx = null;
+    let timerAutoSimpanGuru = null;
+    let timerAutoCloudGuru = null;
+    let guruPassMem = "";
 
     // ===== Kunci akses guru (ikut sesi admin) =====
     const ADMIN_AUTH_KEY = "cbt_admin_auth";
     const ADMIN_UNLOCK_GATE_KEY = "cbt_admin_unlock_gate";
+    const ADMIN_SERVER_TOKEN_SHARED_KEY = "cbt_admin_server_token_shared";
+    const ADMIN_SERVER_TOKEN_KEY = "cbt_admin_server_token";
     const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 
     function toggleLihatSandiGuru(inputId, btn) {
@@ -579,11 +587,176 @@
 
     function tulisGateUnlockAdmin() {
       try {
+        const expiresAt = Date.now() + SESSION_TIMEOUT_MS;
         localStorage.setItem(ADMIN_UNLOCK_GATE_KEY, JSON.stringify({
           unlockedAt: Date.now(),
-          expiresAt: Date.now() + SESSION_TIMEOUT_MS
+          expiresAt
         }));
+        const tok = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+        if (tok) {
+          localStorage.setItem(ADMIN_SERVER_TOKEN_SHARED_KEY, JSON.stringify({
+            token: tok,
+            expiresAt
+          }));
+        }
       } catch (e) {}
+    }
+
+    function ambilGasUrlGuru() {
+      const fromInput = (document.getElementById("googleScriptUrl")?.value || "").trim();
+      if (fromInput) return fromInput;
+      const fromStorage = localStorage.getItem("cbt_google_script_url") || "";
+      if (fromStorage) return fromStorage;
+      try {
+        const master = JSON.parse(localStorage.getItem("cbt_master_sekolah") || "{}");
+        if (master.googleScriptUrl) return master.googleScriptUrl;
+      } catch (e) {}
+      return "";
+    }
+
+    function ambilSessionTokenCloud() {
+      const localTok = sessionStorage.getItem(ADMIN_SERVER_TOKEN_KEY) || "";
+      if (localTok) return localTok;
+      try {
+        const shared = JSON.parse(localStorage.getItem(ADMIN_SERVER_TOKEN_SHARED_KEY) || "null");
+        if (shared && shared.token && shared.expiresAt && Date.now() < shared.expiresAt) {
+          return shared.token;
+        }
+      } catch (e) {}
+      return "";
+    }
+
+    async function panggilServerAuthGas(url, payload) {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      return await resp.json();
+    }
+
+    function setStatusSimpanGuru(teks, mode) {
+      const el = document.getElementById("statusSimpanGuru");
+      if (!el) return;
+      el.textContent = teks;
+      if (mode === "ok") el.className = "text-[10px] sm:text-[11px] text-emerald-100 bg-emerald-800/70 px-2.5 py-1.5 rounded-lg border border-emerald-400/40 max-w-[11rem] sm:max-w-none truncate";
+      else if (mode === "warn") el.className = "text-[10px] sm:text-[11px] text-amber-100 bg-amber-800/70 px-2.5 py-1.5 rounded-lg border border-amber-400/40 max-w-[11rem] sm:max-w-none truncate";
+      else if (mode === "err") el.className = "text-[10px] sm:text-[11px] text-red-100 bg-red-800/70 px-2.5 py-1.5 rounded-lg border border-red-400/40 max-w-[11rem] sm:max-w-none truncate";
+      else el.className = "text-[10px] sm:text-[11px] text-blue-100 bg-blue-800/60 px-2.5 py-1.5 rounded-lg border border-blue-500/40 max-w-[11rem] sm:max-w-none truncate";
+    }
+
+    // Simpan paket soal ke localStorage (+ update cbt_master_sekolah bila sedang edit dari admin)
+    function simpanPaketLokalOtomatis(silentStatus = false) {
+      try {
+        const paket = bangunPaketUjian();
+        // Pertahankan id ujian jika sedang diedit
+        const idEdit = localStorage.getItem("cbt_id_ujian_diedit");
+        if (idEdit) paket.id = idEdit;
+        localStorage.setItem("cbt_paket_soal_aktif", JSON.stringify(paket));
+        if (paket.googleScriptUrl) {
+          localStorage.setItem("cbt_google_script_url", paket.googleScriptUrl);
+        }
+
+        const dbStr = localStorage.getItem("cbt_master_sekolah");
+        if (idEdit && dbStr) {
+          const db = JSON.parse(dbStr);
+          const idx = (db.daftarUjian || []).findIndex(u => u.id === idEdit);
+          if (idx !== -1) {
+            db.daftarUjian[idx].mapel = paket.mapel;
+            db.daftarUjian[idx].kelas = paket.kelas;
+            db.daftarUjian[idx].durasi = paket.durasi;
+            db.daftarUjian[idx].token = paket.token;
+            db.daftarUjian[idx].acakSoal = paket.acakSoal;
+            db.daftarUjian[idx].aktifkanAntiCurang = paket.aktifkanAntiCurang;
+            db.daftarUjian[idx].daftarSoal = paket.daftarSoal;
+            db.daftarUjian[idx].daftarEsai = paket.daftarEsai;
+            db.daftarUjian[idx].soalEsai = paket.soalEsai;
+            if (paket.googleScriptUrl) db.googleScriptUrl = paket.googleScriptUrl;
+            localStorage.setItem("cbt_master_sekolah", JSON.stringify(db));
+          }
+        }
+        if (!silentStatus) setStatusSimpanGuru("Tersimpan lokal ✓", "ok");
+        return true;
+      } catch (e) {
+        setStatusSimpanGuru("Gagal simpan lokal", "err");
+        console.warn("simpanPaketLokalOtomatis:", e);
+        return false;
+      }
+    }
+
+    function jadwalkanSimpanOtomatis() {
+      setStatusSimpanGuru("Menyimpan...", "warn");
+      clearTimeout(timerAutoSimpanGuru);
+      timerAutoSimpanGuru = setTimeout(() => {
+        const ok = simpanPaketLokalOtomatis(true);
+        if (ok) {
+          setStatusSimpanGuru("Tersimpan lokal ✓", "ok");
+          jadwalkanSinkronCloudGuru();
+        }
+      }, 700);
+    }
+
+    async function sinkronkanCloudDariGuru(silent = true) {
+      const gasUrl = ambilGasUrlGuru();
+      if (!gasUrl) {
+        if (!silent) setStatusSimpanGuru("URL Cloud belum diisi", "warn");
+        return;
+      }
+      const sessionToken = ambilSessionTokenCloud();
+      if (!sessionToken && !guruPassMem) {
+        setStatusSimpanGuru("Lokal OK • Cloud perlu login admin", "warn");
+        return;
+      }
+      // Pastikan data lokal terbaru sebelum push
+      simpanPaketLokalOtomatis(true);
+      let db = null;
+      try {
+        db = JSON.parse(localStorage.getItem("cbt_master_sekolah") || "null");
+      } catch (e) {}
+      if (!db || (!(db.daftarUjian || []).length && !(db.daftarSiswa || []).length)) {
+        // Jika belum ada master DB, jangan push kosong
+        setStatusSimpanGuru("Lokal OK • Belum ada DB master", "warn");
+        return;
+      }
+      if (!db.googleScriptUrl) db.googleScriptUrl = gasUrl;
+
+      setStatusSimpanGuru("Mengirim ke Cloud...", "warn");
+      try {
+        const res = await panggilServerAuthGas(gasUrl, {
+          action: "admin_push_db",
+          sessionToken,
+          password: guruPassMem || "",
+          db,
+          forceStatusSesi: false
+        });
+        if (res.status === "success") {
+          setStatusSimpanGuru("Cloud tersinkron ✓", "ok");
+          if (res.sessionToken) {
+            try {
+              sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
+              localStorage.setItem(ADMIN_SERVER_TOKEN_SHARED_KEY, JSON.stringify({
+                token: res.sessionToken,
+                expiresAt: Date.now() + SESSION_TIMEOUT_MS
+              }));
+            } catch (e) {}
+          }
+        } else if (res.status === "unauthorized") {
+          sessionStorage.removeItem(ADMIN_SERVER_TOKEN_KEY);
+          try { localStorage.removeItem(ADMIN_SERVER_TOKEN_SHARED_KEY); } catch (e) {}
+          setStatusSimpanGuru("Sesi Cloud habis • login ulang", "err");
+        } else {
+          setStatusSimpanGuru(res.message || "Gagal kirim Cloud", "err");
+        }
+      } catch (e) {
+        setStatusSimpanGuru("Offline / gagal Cloud", "err");
+      }
+    }
+
+    function jadwalkanSinkronCloudGuru() {
+      clearTimeout(timerAutoCloudGuru);
+      timerAutoCloudGuru = setTimeout(() => {
+        sinkronkanCloudDariGuru(true);
+      }, 1200);
     }
 
     function bukaPortalGuru() {
@@ -630,6 +803,23 @@
         const auth = JSON.parse(authRaw);
         const hash = await hashPasswordPBKDF2(pass, auth.salt, auth.iterations || 100000);
         if (safeEqual(hash, auth.hash)) {
+          guruPassMem = pass;
+          // Ambil token sesi cloud agar auto-push dari tab guru bisa berjalan
+          const gasUrl = ambilGasUrlGuru();
+          if (gasUrl) {
+            try {
+              const res = await panggilServerAuthGas(gasUrl, { action: "admin_verify_password", password: pass });
+              if (res && res.status === "success" && res.sessionToken) {
+                sessionStorage.setItem(ADMIN_SERVER_TOKEN_KEY, res.sessionToken);
+                localStorage.setItem(ADMIN_SERVER_TOKEN_SHARED_KEY, JSON.stringify({
+                  token: res.sessionToken,
+                  expiresAt: Date.now() + SESSION_TIMEOUT_MS
+                }));
+              }
+            } catch (e) {
+              console.warn("Login guru: sesi cloud tidak tersedia:", e);
+            }
+          }
           bukaPortalGuru();
         } else {
           errEl.innerHTML = '<i class="fa-solid fa-circle-xmark"></i> <b>Sandi Admin salah!</b>';
@@ -662,6 +852,15 @@
       } else {
         muatContohLengkap();
       }
+      // Auto-simpan saat pengaturan paket diubah
+      ["mapel", "kelas", "durasi", "tokenUjian", "googleScriptUrl", "acakSoal", "aktifkanAntiCurang"].forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener("change", () => jadwalkanSimpanOtomatis());
+        if (el.tagName === "INPUT" && el.type === "text") {
+          el.addEventListener("input", () => jadwalkanSimpanOtomatis());
+        }
+      });
     }
 
     // Inisialisasi awal: cek gate unlock admin
@@ -699,6 +898,7 @@
       const soalObj = data || buatTemplateSoal(tipe);
       daftarSoal.push(soalObj);
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
 
     function buatTemplateSoal(tipe) {
@@ -764,6 +964,7 @@
       if (confirm(`Yakin ingin menghapus soal nomor ${index + 1}?`)) {
         daftarSoal.splice(index, 1);
         renderSemuaSoal();
+        jadwalkanSimpanOtomatis();
       }
     }
 
@@ -934,6 +1135,7 @@
       const [item] = daftarSoal.splice(fromIdx, 1);
       daftarSoal.splice(toIdx, 0, item);
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
 
     function pasangHandlerDragSoal(card, idx) {
@@ -1116,6 +1318,7 @@
       const s = parseFloat(val);
       daftarSoal[idx].skor = (!isNaN(s) && s > 0) ? s : 4;
       updateBadgeTotalSkor();
+      jadwalkanSimpanOtomatis();
     }
 
     function updateBadgeTotalSkor() {
@@ -1130,14 +1333,16 @@
       }
     }
 
-    function updateTeksSoal(idx, val) { daftarSoal[idx].teks = val; }
+    function updateTeksSoal(idx, val) { daftarSoal[idx].teks = val; jadwalkanSimpanOtomatis(); }
     function updatePosisiGambar(idx, val) { 
       daftarSoal[idx].posisiGambar = val; 
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function updateKunciPG(idx, opsi) { 
       daftarSoal[idx].kunci = opsi; 
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function toggleKunciKompleks(idx, opsi) {
       if (!Array.isArray(daftarSoal[idx].kunci)) daftarSoal[idx].kunci = [];
@@ -1149,14 +1354,17 @@
         daftarSoal[idx].kunci.sort();
       }
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function updateTeksOpsi(idx, opsi, val) { 
       if (!daftarSoal[idx].pilihan[opsi]) daftarSoal[idx].pilihan[opsi] = { teks: "", gambar: "" };
-      daftarSoal[idx].pilihan[opsi].teks = val; 
+      daftarSoal[idx].pilihan[opsi].teks = val;
+      jadwalkanSimpanOtomatis();
     }
     function sisipSimbol(idx, simbol) {
       daftarSoal[idx].teks = (daftarSoal[idx].teks || "") + " " + simbol;
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
 
     // Menjodohkan helpers (Multiple Choice Grid)
@@ -1169,25 +1377,31 @@
         skor: 4 // Poin mandiri per baris
       });
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function hapusPernyataanMenjodohkan(soalIdx, pasangIdx) {
       daftarSoal[soalIdx].pasangan.splice(pasangIdx, 1);
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function updateSkorBarisMenjodohkan(soalIdx, pasangIdx, val) {
       const s = parseFloat(val);
       if (!daftarSoal[soalIdx].pasangan[pasangIdx]) return;
       daftarSoal[soalIdx].pasangan[pasangIdx].skor = (!isNaN(s) && s > 0) ? s : 4;
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
     function updateOpsiKananMenjodohkan(soalIdx, kananIdx, val) {
       daftarSoal[soalIdx].pilihanKanan[kananIdx].teks = val;
+      jadwalkanSimpanOtomatis();
     }
     function updatePernyataanMenjodohkan(soalIdx, pasangIdx, val) {
       daftarSoal[soalIdx].pasangan[pasangIdx].pernyataan = val;
+      jadwalkanSimpanOtomatis();
     }
     function updateKunciMenjodohkan(soalIdx, pasangIdx, val) {
       daftarSoal[soalIdx].pasangan[pasangIdx].kunci = val;
+      jadwalkanSimpanOtomatis();
     }
 
     // Handlers Gambar Soal (Paste Ctrl+V & File)
@@ -1201,6 +1415,7 @@
           reader.onload = function(e) {
             daftarSoal[idx].gambar = e.target.result;
             renderSemuaSoal();
+            jadwalkanSimpanOtomatis();
           };
           reader.readAsDataURL(blob);
           event.preventDefault();
@@ -1215,6 +1430,7 @@
         reader.onload = function(e) {
           daftarSoal[idx].gambar = e.target.result;
           renderSemuaSoal();
+          jadwalkanSimpanOtomatis();
         };
         reader.readAsDataURL(file);
       }
@@ -1222,6 +1438,7 @@
     function hapusGambarSoal(idx) {
       daftarSoal[idx].gambar = "";
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
 
     // Handlers Gambar pada Opsi Jawaban (Paste Ctrl+V & File)
@@ -1236,6 +1453,7 @@
             if (!daftarSoal[idx].pilihan[opsi]) daftarSoal[idx].pilihan[opsi] = { teks: "", gambar: "" };
             daftarSoal[idx].pilihan[opsi].gambar = e.target.result;
             renderSemuaSoal();
+            jadwalkanSimpanOtomatis();
           };
           reader.readAsDataURL(blob);
           event.preventDefault();
@@ -1251,6 +1469,7 @@
           if (!daftarSoal[idx].pilihan[opsi]) daftarSoal[idx].pilihan[opsi] = { teks: "", gambar: "" };
           daftarSoal[idx].pilihan[opsi].gambar = e.target.result;
           renderSemuaSoal();
+          jadwalkanSimpanOtomatis();
         };
         reader.readAsDataURL(file);
       }
@@ -1260,6 +1479,7 @@
         daftarSoal[idx].pilihan[opsi].gambar = "";
       }
       renderSemuaSoal();
+      jadwalkanSimpanOtomatis();
     }
 
     // Handler Multi Soal Esai (0, 1, atau Lebih)
@@ -1273,18 +1493,21 @@
       };
       daftarEsai.push(esaiObj);
       renderSemuaEsai();
+      jadwalkanSimpanOtomatis();
     }
 
     function hapusEsai(idx) {
       if (confirm(`Yakin ingin menghapus Soal Esai #${idx + 1}?`)) {
         daftarEsai.splice(idx, 1);
         renderSemuaEsai();
+        jadwalkanSimpanOtomatis();
       }
     }
 
     function updateEsaiField(idx, field, val) {
       if (!daftarEsai[idx]) return;
       daftarEsai[idx][field] = val;
+      jadwalkanSimpanOtomatis();
     }
 
     function handlePasteEsai(event, idx) {
@@ -1753,29 +1976,10 @@
         return;
       }
 
-      localStorage.setItem("cbt_paket_soal_aktif", JSON.stringify(paket));
-
-      // Jika ada id ujian yang sedang diedit dari admin.html, update di cbt_master_sekolah
-      const idEdit = localStorage.getItem("cbt_id_ujian_diedit");
-      const dbStr = localStorage.getItem("cbt_master_sekolah");
-      if (idEdit && dbStr) {
-        try {
-          const db = JSON.parse(dbStr);
-          const idx = db.daftarUjian.findIndex(u => u.id === idEdit);
-          if (idx !== -1) {
-            db.daftarUjian[idx].mapel = paket.mapel;
-            db.daftarUjian[idx].kelas = paket.kelas;
-            db.daftarUjian[idx].durasi = paket.durasi;
-            db.daftarUjian[idx].token = paket.token;
-            db.daftarUjian[idx].acakSoal = paket.acakSoal;
-            db.daftarUjian[idx].aktifkanAntiCurang = paket.aktifkanAntiCurang;
-            db.daftarUjian[idx].daftarSoal = paket.daftarSoal;
-            db.daftarUjian[idx].daftarEsai = paket.daftarEsai;
-            db.daftarUjian[idx].soalEsai = paket.soalEsai;
-            localStorage.setItem("cbt_master_sekolah", JSON.stringify(db));
-          }
-        } catch (e) {}
-      }
+      // Simpan lokal + jadwalkan push cloud (sama seperti auto-save)
+      simpanPaketLokalOtomatis(true);
+      jadwalkanSinkronCloudGuru();
+      setStatusSimpanGuru("Tersimpan • mengirim Cloud...", "warn");
 
       let hitungPG = 0;
       let hitungKompleks = 0;
